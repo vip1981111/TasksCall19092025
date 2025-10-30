@@ -1,0 +1,47 @@
+# مجلدات مدير الحزم والبناء
+Pods/
+Carthage/
+.build/
+DerivedData/
+.build/
+.swiftpm/
+Package.resolved
+
+# ملفات وبيانات Xcode الثقيلة
+*.xcarchive
+*.dSYM
+*.ipa
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+xcshareddata/WorkspaceSettings.xcsettings
+
+# مخرجات/أرشيفات مؤقتة
+build/
+*.log
+*.tmp
+*.cache
+
+# أصول ثقيلة (أمنع سحبها للسياق)
+*.xcassets/
+*.png
+*.jpg
+*.jpeg
+*.pdf
+*.psd
+*.ai
+*.sketch
+*.mp4
+*.mov
+*.zip
+*.rar
+
+# أشياء لا نحتاجها في السياق
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+
+# لو عندك لقطات/مجلدات مرجعية ضخمة
+Screenshots/
+Resources/Raw/
