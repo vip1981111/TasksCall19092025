@@ -285,7 +285,11 @@ extension CloudKitManager: AttachmentCloudStore {
 
     func downloadAttachment(id: UUID, to destination: URL) async throws {
         try requireAttachmentSync()
-        let record = try await privateDB.record(for: CKRecord.ID(recordName: id.uuidString))
+        let record: CKRecord
+        do { record = try await privateDB.record(for: CKRecord.ID(recordName: id.uuidString)) }
+        catch let error as CKError where error.code == .unknownItem {
+            throw AttachmentCloudError.recordNotFound
+        }
         guard let asset = record["file"] as? CKAsset, let source = asset.fileURL else {
             throw AttachmentCloudError.missingAsset
         }

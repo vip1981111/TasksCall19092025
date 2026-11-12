@@ -71,7 +71,8 @@ final class TasksStore: ObservableObject {
         #if DEBUG
         // للاختبار فقط: نعزل ملفات البذر وبياناته عن Documents وعن مزامنة المستخدم.
         // هذا المسار مستبعد من Release ولا يتغير التخزين بدون وسيط البذر.
-        let isolatedDirectory = ProcessInfo.processInfo.arguments.contains("-UITestSeedAttachments")
+        let isolatedDirectory = (ProcessInfo.processInfo.arguments.contains("-UITestSeedAttachments")
+            || ProcessInfo.processInfo.arguments.contains("-UITestShowSyncStatus"))
             ? FileManager.default.temporaryDirectory.appendingPathComponent("UITestSeedAttachments", isDirectory: true)
             : isolatedDirectory
         #endif
@@ -235,10 +236,6 @@ final class TasksStore: ObservableObject {
         attachmentSync.updatePendingAttachments(current.values.map { ($0, resolvedURL(for: $0)) })
         // Task starts after the synchronous UI action, including optional local deletion.
         Task {
-            for (id, attachment) in old where current[id] == nil {
-                guard attachmentMap(in: pages)[id] == nil else { continue }
-                await attachmentSync.deleteFromCloud(attachment)
-            }
             for (id, attachment) in current where old[id] == nil {
                 guard let latest = attachmentMap(in: pages)[id] else { continue }
                 await attachmentSync.uploadIfNeeded(attachment, at: resolvedURL(for: latest))
@@ -266,24 +263,45 @@ final class TasksStore: ObservableObject {
         }
     }
 
-    private func synchronizeAttachmentFiles() async {
+    func allAttachmentsWithURLs() -> [(TaskAttachment, URL)] {
+        attachmentMap(in: pages).values.map { ($0, resolvedURL(for: $0)) }
+    }
+
+    /// يُستدعى فقط بعد طلب المستخدم وتأكيده؛ يزيل المرجع ويحفظ الملف.
+    func removeAttachmentReference(attachmentID: UUID) {
+        var updated = pages
+        for pageIndex in updated.indices {
+            for taskIndex in updated[pageIndex].tasks.indices {
+                guard updated[pageIndex].tasks[taskIndex].attachments.contains(where: { $0.id == attachmentID }) else { continue }
+                updated[pageIndex].tasks[taskIndex].attachments.removeAll { $0.id == attachmentID }
+                updated[pageIndex].tasks[taskIndex].modifiedAt = Date()
+            }
+        }
+        pages = updated
+    }
+
+    private func synchronizeAttachmentFiles(retryUnavailable: Bool = false) async {
         guard !usesIsolatedStorage, cloudKit.syncEnabled && cloudKit.iCloudAvailable else { return }
-        attachmentSync.updatePendingAttachments(attachmentMap(in: pages).values.map { ($0, resolvedURL(for: $0)) })
+        attachmentSync.beginSyncRound()
+        defer { attachmentSync.endSyncRound(hadFailures: Task.isCancelled) }
+        await attachmentSync.refreshSummary(for: allAttachmentsWithURLs())
         // Re-read live data between awaits to avoid uploading attachments removed during a transfer.
         for id in attachmentMap(in: pages).keys {
             guard let attachment = attachmentMap(in: pages)[id] else { continue }
             let url = resolvedURL(for: attachment)
-            if FileManager.default.fileExists(atPath: url.path) {
+            if attachmentSync.isUsableFile(at: url) {
                 await attachmentSync.syncPendingUploads([(attachment, url)])
             }
         }
         for id in attachmentMap(in: pages).keys {
             guard let attachment = attachmentMap(in: pages)[id] else { continue }
             let url = resolvedURL(for: attachment)
-            if !FileManager.default.fileExists(atPath: url.path) {
-                _ = await attachmentSync.ensureLocalFile(for: attachment, at: url)
+            if !attachmentSync.isUsableFile(at: url),
+               retryUnavailable || attachmentSync.state(for: attachment) != .unavailable {
+                _ = await attachmentSync.ensureLocalFile(for: attachment, at: url, userInitiated: retryUnavailable)
             }
         }
+        await attachmentSync.refreshSummary(for: allAttachmentsWithURLs())
         // Never reconcile a whole private database from a potentially stale device snapshot.
         // Orphaned local files remain available for explicit manual cleanup.
     }
@@ -1144,7 +1162,7 @@ final class TasksStore: ObservableObject {
         syncTask = Task {
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
-            await syncNow()
+            await syncNow(retryUnavailable: false)
         }
     }
 
@@ -1153,7 +1171,7 @@ final class TasksStore: ObservableObject {
         guard !usesIsolatedStorage, cloudKit.syncEnabled, cloudKit.iCloudAvailable,
               !isSyncInProgress else { return }
         if let lastFetchAt, Date().timeIntervalSince(lastFetchAt) < 10 { return }
-        await syncNow()
+        await syncNow(retryUnavailable: false)
     }
 
     /// أحداث المرفقات والزر اليدوي تتجاوز مهلة تجميع التعديلات.
@@ -1162,7 +1180,7 @@ final class TasksStore: ObservableObject {
               !isSyncInProgress else { return }
         syncTask?.cancel()
         syncTask = nil
-        await syncNow()
+        await syncNow(retryUnavailable: true)
     }
 
     /// تتبع حذف مهمة (Tombstone)
@@ -1171,7 +1189,7 @@ final class TasksStore: ObservableObject {
     }
 
     /// مزامنة فورية مع دمج (Merge)
-    func syncNow() async {
+    func syncNow(retryUnavailable: Bool = true) async {
         guard cloudKit.iCloudAvailable && cloudKit.syncEnabled else {
             NSLog("☁️ syncNow skipped: available=\(cloudKit.iCloudAvailable), enabled=\(cloudKit.syncEnabled)")
             return
@@ -1217,7 +1235,7 @@ final class TasksStore: ObservableObject {
             await cloudKit.upload(data: localBackup)
         }
 
-        await synchronizeAttachmentFiles()
+        await synchronizeAttachmentFiles(retryUnavailable: retryUnavailable)
         NSLog("☁️ syncNow completed ✅")
     }
 
@@ -1309,7 +1327,7 @@ final class TasksStore: ObservableObject {
     /// معالجة تغييرات من جهاز آخر (push notification)
     func handleRemoteSync() async {
         guard cloudKit.iCloudAvailable && cloudKit.syncEnabled else { return }
-        await syncNow()
+        await syncNow(retryUnavailable: false)
     }
 
     // MARK: - توليد JSON للمزامنة
