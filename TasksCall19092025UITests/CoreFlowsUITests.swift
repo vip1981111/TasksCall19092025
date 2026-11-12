@@ -425,6 +425,67 @@ final class CoreFlowsUITests: XCTestCase {
             "رسالة التطبيق لم تظهر للمرفق المفقود")
     }
 
+    #if DEBUG
+    func test17_SyncStatusScreenListsUnsyncedAttachments() {
+        app.terminate()
+        app.launchArguments = ["-UITestSeedAttachments", "-UITestSeedMissingAttachment", "-UITestShowSyncStatus"]
+        pagesToDelete.append("مرفقات الاختبار")
+        app.launch()
+        tap(app.buttons["الإعدادات"], "زر الترس لفتح الإعدادات لم يظهر")
+        appears(app.navigationBars["الإعدادات"], "شاشة الإعدادات لم تظهر")
+        let status = element("attachmentSyncStatus")
+        for _ in 0..<6 {
+            if status.exists && status.isHittable { break }
+            app.swipeUp()
+        }
+        appears(status, "قسم حالة مزامنة المرفقات لم يظهر مع وسيط الاختبار")
+        attachScreenshot("sync-status")
+        let rowLabel = normalizingDigits(status.label)
+        let expectedLines = ["متزامن: 0", "بانتظار الرفع: 2", "بانتظار التنزيل: 0", "غير متوفر: 1"]
+        let rowContainsAllLines = ["متزامن:", "بانتظار الرفع:", "بانتظار التنزيل:", "غير متوفر:"].allSatisfy {
+            rowLabel.contains($0)
+        }
+        for expected in expectedLines {
+            if rowContainsAllLines {
+                XCTAssertTrue(rowLabel.contains(expected),
+                    "سطر حالة المزامنة أو عدده غير صحيح: \(expected)\nالمعروض: \(rowLabel)")
+            } else {
+                // عند فصل لصائق الوصول، طابق العدد نفسه بالشكلين دون تعداد العناصر.
+                let pattern = "^" + NSRegularExpression.escapedPattern(for: expected)
+                    .replacingOccurrences(of: "0", with: "[0٠]")
+                    .replacingOccurrences(of: "1", with: "[1١]")
+                    .replacingOccurrences(of: "2", with: "[2٢]") + "$"
+                let line = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", pattern)).firstMatch
+                appears(line, "سطر حالة المزامنة أو عدده غير صحيح: \(expected)")
+            }
+        }
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "آخر خطأ")).firstMatch.exists,
+            "ظهر تحذير آخر خطأ رغم أن المرفق غير المتوفر ليس خطأ مزامنة")
+        tap(element("attachmentSyncDetailsLink"), "رابط تفاصيل حالة المزامنة لم يظهر")
+        appears(app.navigationBars["المرفقات غير المتزامنة"], "شاشة المرفقات غير المتزامنة لم تظهر")
+        let missing = element("unsyncedRow-seed-missing.png")
+        appears(missing, "المرفق المبذور المفقود لم يظهر في تفاصيل المزامنة")
+        XCTAssertTrue(missing.label.contains("الملف الأصلي غير متوفر على أي جهاز"),
+            "سبب عدم توفر المرفق المفقود غير ظاهر أو غير صحيح")
+        tap(app.navigationBars["المرفقات غير المتزامنة"].buttons.firstMatch,
+            "تعذر الرجوع من تفاصيل حالة المزامنة")
+        appears(app.navigationBars["الإعدادات"], "لم نعد إلى الإعدادات")
+        tap(app.navigationBars["الإعدادات"].buttons["إغلاق"], "تعذر إغلاق الإعدادات")
+        disappears(app.navigationBars["الإعدادات"], "بقيت الإعدادات مفتوحة بعد إغلاقها")
+        selectAllFolders()
+        deletePage("مرفقات الاختبار")
+        // tearDown يعيد التشغيل؛ أوقف البذر كي لا يعيد إنشاء صفحة الاختبار بعد تنظيفها.
+        app.launchArguments = ["-UITestShowSyncStatus"]
+    }
+
+    /// يوحّد الأرقام العربية‑الهندية إلى لاتينية حتى تُطابق التأكيدات شكل العرض العربي.
+    private func normalizingDigits(_ text: String) -> String {
+        let map: [Character: Character] = ["٠":"0","١":"1","٢":"2","٣":"3","٤":"4",
+                                           "٥":"5","٦":"6","٧":"7","٨":"8","٩":"9"]
+        return String(text.map { map[$0] ?? $0 })
+    }
+    #endif
+
     private func openSeededAttachment(_ fileName: String) {
         selectAllFolders()
         tap(chip("مرفقات الاختبار"), "صفحة البذر لم تظهر")
