@@ -40,6 +40,8 @@ struct TaskDetailView: View {
     @State private var showRenameAttachmentAlert: Bool = false
     @State private var attachmentPendingDelete: TaskAttachment? = nil
     @State private var showDeleteAttachmentConfirm: Bool = false
+    @State private var attachmentPendingReferenceRemoval: TaskAttachment? = nil
+    @State private var showRemoveReferenceConfirm = false
     @FocusState private var isAnyFieldFocused: Bool
 
     @State private var selectedWeekday: Int = 1
@@ -166,6 +168,17 @@ struct TaskDetailView: View {
             }
             Button("إلغاء", role: .cancel) { renamingAttachment = nil }
         } message: { Text("أدخل الاسم الجديد للمرفق.") }
+        .alert("إزالة المرفق من المهمة", isPresented: $showRemoveReferenceConfirm) {
+            Button("إزالة", role: .destructive) {
+                if let att = attachmentPendingReferenceRemoval {
+                    store.removeAttachmentReference(attachmentID: att.id)
+                }
+                attachmentPendingReferenceRemoval = nil
+            }
+            Button("إلغاء", role: .cancel) { attachmentPendingReferenceRemoval = nil }
+        } message: {
+            Text("سيُزال هذا المرفق من المهمة. لن يُحذف أي ملف من جهازك.")
+        }
         .alert("تأكيد حذف المرفق", isPresented: $showDeleteAttachmentConfirm) {
             Button("حذف", role: .destructive) {
                 if let att = attachmentPendingDelete { removeAttachment(att) }
@@ -770,6 +783,19 @@ struct TaskDetailView: View {
                 case .downloading:
                     ProgressView().controlSize(.mini)
                     Text("جارٍ التنزيل")
+                case .unavailable:
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Label("الملف الأصلي غير متوفر على أي جهاز", systemImage: "icloud.slash")
+                            .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                            .accessibilityIdentifier("attachmentUnavailable-\(att.fileName)")
+                        Button("إزالة من المهمة") {
+                            attachmentPendingReferenceRemoval = att
+                            showRemoveReferenceConfirm = true
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(themeManager.currentTheme.accentColor)
+                        .accessibilityIdentifier("attachmentRemoveRef-\(att.fileName)")
+                    }
                 case .missing:
                     Label("اضغط للتنزيل", systemImage: "icloud.and.arrow.down")
                 case .failed(let reason):
@@ -800,6 +826,16 @@ struct TaskDetailView: View {
 
     private func openAttachment(_ att: TaskAttachment) {
         attachmentOpenFailures[att.id] = nil
+        if store.attachmentSync.state(for: att) == .unavailable {
+            guard downloadingAttachments.insert(att.id).inserted else { return }
+            Task { @MainActor in
+                defer { downloadingAttachments.remove(att.id) }
+                _ = await store.attachmentSync.ensureLocalFile(
+                    for: att, at: store.resolvedURL(for: att), userInitiated: true)
+                // An explicit unavailable-file retry never opens QuickLook.
+            }
+            return
+        }
         if store.isAttachmentAvailable(att) {
             previewPayload = PreviewPayload(id: att.id, urls: [store.resolvedURL(for: att)])
             return
@@ -808,7 +844,9 @@ struct TaskDetailView: View {
         Task { @MainActor in
             defer { downloadingAttachments.remove(att.id) }
             guard await store.attachmentSync.ensureLocalFile(for: att, at: store.resolvedURL(for: att)) else {
-                attachmentOpenFailures[att.id] = "تعذّر تنزيل المرفق؛ أعد المحاولة"
+                if store.attachmentSync.state(for: att) != .unavailable {
+                    attachmentOpenFailures[att.id] = "تعذّر تنزيل المرفق؛ أعد المحاولة"
+                }
                 return
             }
             guard store.isAttachmentAvailable(att) else {

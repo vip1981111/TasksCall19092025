@@ -139,7 +139,7 @@ struct SettingsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(totalAttachmentsCount)")
+                Text(verbatim: "\(totalAttachmentsCount)")
                     .font(.subheadline)
                     .fontWeight(.semibold)
             }
@@ -251,7 +251,39 @@ struct SettingsView: View {
 
     // MARK: - Cloud Sync Section
 
+    #if DEBUG
+    private var forceSyncStatusForUITests: Bool {
+        ProcessInfo.processInfo.arguments.contains("-UITestShowSyncStatus")
+    }
+    #endif
+
+    @ViewBuilder
     private var cloudSyncSection: some View {
+        #if DEBUG
+        // Short-circuit before accessing the lazy CloudKit manager: no account query.
+        if forceSyncStatusForUITests {
+            Section {
+                NavigationLink {
+                    UnsyncedAttachmentsView(store: store, manager: store.attachmentSync)
+                } label: {
+                    AttachmentSyncStatusRow(manager: store.attachmentSync)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("attachmentSyncDetailsLink")
+                .task {
+                    await store.attachmentSync.refreshSummary(for: store.allAttachmentsWithURLs())
+                }
+            }
+        } else {
+            productionCloudSyncSection
+        }
+        #else
+        productionCloudSyncSection
+        #endif
+    }
+
+    private var productionCloudSyncSection: some View {
         Section {
             if store.cloudKit.iCloudAvailable {
                 // حالة iCloud
@@ -297,7 +329,17 @@ struct SettingsView: View {
                         .padding(.vertical, 4)
                 }
 
-                AttachmentSyncStatusRow(manager: store.attachmentSync)
+                NavigationLink {
+                    UnsyncedAttachmentsView(store: store, manager: store.attachmentSync)
+                } label: {
+                    AttachmentSyncStatusRow(manager: store.attachmentSync)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                    .accessibilityIdentifier("attachmentSyncDetailsLink")
+                    .task {
+                        await store.attachmentSync.refreshSummary(for: store.allAttachmentsWithURLs())
+                    }
                     .onReceive(store.$pages) { pages in
                         let attachments = pages.flatMap { $0.tasks }.flatMap { $0.attachments }
                         store.attachmentSync.updatePendingAttachments(
@@ -310,6 +352,7 @@ struct SettingsView: View {
                     Task {
                         defer { isAttachmentSyncRunning = false }
                         await store.syncNowImmediately()
+                        await store.attachmentSync.refreshSummary(for: store.allAttachmentsWithURLs())
                         if let error = store.cloudKit.syncError {
                             syncAlertMessage = "فشلت المزامنة: \(error)"
                         } else {
@@ -385,13 +428,13 @@ struct SettingsView: View {
         } header: {
             Text("صيانة المرفقات")
         } footer: {
-            Text("الملفات غير المستخدمة: \(unusedAttachmentsCount)")
+            Text(verbatim: "الملفات غير المستخدمة: \(unusedAttachmentsCount)")
         }
         .alert("تأكيد التنظيف", isPresented: $showCleanupConfirm) {
             Button("حذف", role: .destructive) { performCleanup() }
             Button("إلغاء", role: .cancel) { }
         } message: {
-            Text("سيتم حذف \(unusedAttachmentsCount) ملف غير مرتبط بأي مهمة بشكل نهائي. هل أنت متأكد؟")
+            Text(verbatim: "سيتم حذف \(unusedAttachmentsCount) ملف غير مرتبط بأي مهمة بشكل نهائي. هل أنت متأكد؟")
         }
         .alert("نتيجة التنظيف", isPresented: $showCleanupResult) {
             Button("حسنًا", role: .cancel) { }
@@ -411,7 +454,7 @@ struct SettingsView: View {
             }
             Spacer()
             if unusedAttachmentsCount > 0 {
-                Text("\(unusedAttachmentsCount)")
+                Text(verbatim: "\(unusedAttachmentsCount)")
                     .font(.caption).fontWeight(.bold)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8).padding(.vertical, 4)
@@ -695,16 +738,86 @@ private struct AttachmentSyncStatusRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("حالة مزامنة المرفقات")
                 .foregroundStyle(themeManager.currentTheme.primaryTextColor)
-            Text("عدد المرفوع: \(manager.uploadedCount)")
+            Text(verbatim: "متزامن: \(manager.summary.synced)")
                 .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
-            Text("في الانتظار: \(manager.pendingCount)")
+            Text(verbatim: "بانتظار الرفع: \(manager.summary.pendingUpload)")
                 .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
-            if let error = manager.lastErrorMessage {
-                Label("آخر خطأ: \(error)", systemImage: "exclamationmark.triangle")
+            Text(verbatim: "بانتظار التنزيل: \(manager.summary.pendingDownload)")
+                .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+            Text(verbatim: "غير متوفر: \(manager.summary.unavailable)")
+                .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+            if let error = manager.lastError {
+                Label("آخر خطأ: \(error.message) — \(error.at.formatted(.dateTime.locale(Locale(identifier: "ar")).day().month().year().hour().minute()))", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(themeManager.currentTheme.highlightColor)
             }
         }
         .font(.subheadline)
         .accessibilityIdentifier("attachmentSyncStatus")
+    }
+}
+
+
+private struct UnsyncedAttachmentsView: View {
+    @ObservedObject var store: TasksStore
+    @ObservedObject var manager: AttachmentSyncManager
+    @EnvironmentObject private var themeManager: ThemeManager
+
+    private struct Row: Identifiable {
+        let id: String
+        let attachment: TaskAttachment
+        let taskTitle: String
+        let reason: String
+    }
+
+    private var rows: [Row] {
+        store.pages.flatMap { page in
+            page.tasks.flatMap { task in
+                task.attachments.compactMap { attachment -> Row? in
+                    // .available from state(for:) means locally readable, not necessarily synced.
+                    let state = manager.states[attachment.id] ?? manager.state(for: attachment)
+                    let reason: String
+                    switch state {
+                    case .available: return nil
+                    case .uploading: reason = "بانتظار الرفع إلى iCloud"
+                    case .downloading: reason = "بانتظار التنزيل من iCloud"
+                    case .missing:
+                        reason = manager.isUsableFile(at: store.resolvedURL(for: attachment))
+                            ? "بانتظار الرفع إلى iCloud" : "بانتظار التنزيل من iCloud"
+                    case .unavailable: reason = "الملف الأصلي غير متوفر على أي جهاز"
+                    case .failed(let message): reason = message
+                    }
+                    return Row(id: "\(page.id)-\(task.id)-\(attachment.id)",
+                               attachment: attachment, taskTitle: task.title, reason: reason)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            if rows.isEmpty {
+                ContentUnavailableView("كل المرفقات متزامنة", systemImage: "checkmark.icloud")
+                    .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                    .listRowBackground(themeManager.currentTheme.backgroundColor)
+            } else {
+                ForEach(rows) { row in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.attachment.fileName)
+                            .foregroundStyle(themeManager.currentTheme.primaryTextColor)
+                        Text(row.taskTitle)
+                            .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                        Text(row.reason)
+                            .font(.caption)
+                            .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("unsyncedRow-\(row.attachment.fileName)")
+                    .listRowBackground(themeManager.currentTheme.backgroundColor)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(themeManager.currentTheme.backgroundColor)
+        .navigationTitle("المرفقات غير المتزامنة")
     }
 }
