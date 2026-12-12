@@ -636,7 +636,9 @@ struct TaskDetailView: View {
                 }
                 if newValue {
                     store.handleTaskCompleted(taskID: task.id)
-                    interstitialAd.trackAction(adFree: subscriptionManager.isPremium || subscriptionManager.isAdFreeFromReward)
+                    // إن ظهرت شاشة الاشتراك الآن فلا نعرض إعلاناً بينياً فوقها
+                    let showingUpsell = subscriptionManager.registerTaskCompletion()
+                    interstitialAd.trackAction(adFree: showingUpsell || subscriptionManager.isPremium || subscriptionManager.isAdFreeFromReward)
                 } else {
                     store.handleTaskUncompleted(task: task)
                 }

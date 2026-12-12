@@ -8,6 +8,8 @@ final class FoldersUITests: XCTestCase {
         super.setUp()
         continueAfterFailure = false
         app = XCUIApplication()
+        // شاشة الاشتراك التي تظهر بعد إنجاز 5 مهام تُعطَّل في الاختبارات حتى لا تغطي الواجهة
+        app.launchEnvironment["UITEST_DISABLE_UPSELL"] = "1"
         app.launch()
     }
 

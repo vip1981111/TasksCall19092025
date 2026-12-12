@@ -39,9 +39,6 @@ struct SettingsView: View {
     @State private var showCleanupResult: Bool = false
     @State private var cleanupResultMessage: String = ""
     @State private var unusedAttachmentsCount: Int = 0
-    @State private var showTrialAdAlert: Bool = false
-    @State private var trialAdMessage: String = ""
-    @State private var waitingForAdToShow: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -63,15 +60,6 @@ struct SettingsView: View {
             .onAppear {
                 updateUnusedAttachmentsCount()
                 themeManager.validateTheme(isPremium: subscriptionManager.isPremium)
-                // تحميل إعلان المكافأة مسبقاً لزر التجربة
-                if !rewardedAd.isAdReady {
-                    rewardedAd.loadAd()
-                }
-            }
-            .alert("التجربة المجانية", isPresented: $showTrialAdAlert) {
-                Button("حسنًا", role: .cancel) { }
-            } message: {
-                Text(trialAdMessage)
             }
             .sheet(item: $shareItem) { item in
                 ShareLink(item: item.url) { Label("مشاركة الملف", systemImage: "square.and.arrow.up") }
@@ -535,69 +523,10 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
                 }
 
-                // زر تجربة PRO 7 أيام بمشاهدة إعلان
-                #if !targetEnvironment(macCatalyst)
-                if TrialService.shared.canClaimTrial {
-                    Button {
-                        if rewardedAd.isAdReady {
-                            waitingForAdToShow = false
-                            rewardedAd.showAd {
-                                subscriptionManager.activateSevenDayTrial()
-                            }
-                        } else {
-                            // حمّل الإعلان وانتظر — سيُعرض تلقائياً عند الجاهزية
-                            waitingForAdToShow = true
-                            rewardedAd.loadAd()
-                            // مهلة 10 ثوانٍ — لو ما تحمّل أخبر المستخدم
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                                if waitingForAdToShow {
-                                    waitingForAdToShow = false
-                                    trialAdMessage = "تعذر تحميل الإعلان. تأكد من اتصالك بالإنترنت وحاول مرة أخرى."
-                                    showTrialAdAlert = true
-                                    // أعد المحاولة
-                                    rewardedAd.loadAd()
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "gift.fill")
-                                .font(.title2)
-                                .foregroundStyle(.green)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("جرّب PRO مجاناً لمدة 7 أيام")
-                                    .font(.subheadline).fontWeight(.medium)
-                                    .foregroundStyle(.primary)
-                                Text(waitingForAdToShow ? "جارٍ تحميل الإعلان..." : "شاهد إعلان قصير واستمتع بكل المميزات لأسبوع كامل")
-                                    .font(.caption).foregroundStyle(waitingForAdToShow ? .orange : .secondary)
-                            }
-                            Spacer()
-                            if waitingForAdToShow {
-                                ProgressView()
-                                    .scaleEffect(0.8)
-                            } else if rewardedAd.isAdReady {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(.green)
-                            } else {
-                                Image(systemName: "play.circle")
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .disabled(waitingForAdToShow)
-                    .onChange(of: rewardedAd.isAdReady) { _, isReady in
-                        if isReady && waitingForAdToShow {
-                            waitingForAdToShow = false
-                            rewardedAd.showAd {
-                                subscriptionManager.activateSevenDayTrial()
-                            }
-                        }
-                    }
-                } else if TrialService.shared.trialClaimed {
-                    // التجربة انتهت
+                // أُلغيت التجربة مقابل مشاهدة إعلان: التجربة المجانية صارت عرضاً من المتجر
+                // على الاشتراك السنوي (Introductory Offer) تظهر داخل شاشة الاشتراك.
+                // من استخدم التجربة القديمة يرى أنها انتهت.
+                if TrialService.shared.trialClaimed {
                     HStack(spacing: 10) {
                         Image(systemName: "clock.badge.xmark")
                             .font(.title3)
@@ -613,7 +542,6 @@ struct SettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
-                #endif
             }
         }
     }

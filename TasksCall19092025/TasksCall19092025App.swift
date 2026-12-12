@@ -120,7 +120,8 @@ struct TasksCall19092025App: App {
         GADMobileAds.sharedInstance().start { _ in
             Task { @MainActor in
                 self.interstitialAd.loadAd()
-                self.rewardedAd.loadAd()
+                // إعلان المكافأة لم يعد يُعرض (أُلغي إخفاء الإعلانات ساعتين والتجربة مقابل إعلان)،
+                // فلا نحمّله حتى لا تُهدر طلبات إعلانية بلا عرض.
             }
         }
     }

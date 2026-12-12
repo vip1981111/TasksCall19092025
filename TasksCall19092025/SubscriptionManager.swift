@@ -27,10 +27,12 @@ enum PlanType: String, Identifiable {
 
     var id: String { rawValue }
 
+    /// شارة ثابتة لا تعتمد على الأسعار. نسبة توفير السنوي تُحسب من أسعار المتجر
+    /// الفعلية في SubscriptionManager.yearlySavingsPercent (لا رقم ثابت يخالف السعر).
     var badge: String? {
         switch self {
         case .monthly: return nil
-        case .yearly: return "وفّر 58%"
+        case .yearly: return nil
         case .lifetime: return "الأفضل قيمة"
         }
     }
@@ -98,6 +100,89 @@ final class SubscriptionManager: ObservableObject {
     }
 
     /// تفعيل إخفاء الإعلانات لمدة ساعتين
+    // MARK: - عرض الاشتراك بعد الإنجاز
+    /// يُفعَّل مرة واحدة فقط بعد أن يُنجز المستخدم غير المشترك عدداً من المهام.
+    /// ContentView يراقبه ويعرض PaywallView ثم يعيده false.
+    @Published var showUpsellPaywall: Bool = false
+    static let upsellAfterCompletions = 5
+    private let upsellCountKey = "upsell.completedTasksCount"
+    private let upsellShownKey = "upsell.paywallShown"
+
+    /// تُستدعى عند إنجاز مهمة. تعيد true إذا ستُعرض شاشة الاشتراك الآن
+    /// (ليتجنّب المستدعي عرض إعلان بيني في نفس اللحظة).
+    @discardableResult
+    func registerTaskCompletion() -> Bool {
+        guard !isPremium else { return false }
+        // اختبارات الواجهة تعطّلها حتى لا تغطي الشاشة أثناء الاختبار
+        guard ProcessInfo.processInfo.environment["UITEST_DISABLE_UPSELL"] != "1" else { return false }
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: upsellShownKey) else { return false }
+        let count = defaults.integer(forKey: upsellCountKey) + 1
+        defaults.set(count, forKey: upsellCountKey)
+        guard count >= Self.upsellAfterCompletions else { return false }
+        defaults.set(true, forKey: upsellShownKey)
+        showUpsellPaywall = true
+        return true
+    }
+
+    // MARK: - التجربة المجانية من المتجر (Introductory Offer)
+    /// المنتجات التي يحق للمستخدم فيها العرض التمهيدي (يحددها المتجر لا التطبيق)
+    @Published var introEligibleProductIDs: Set<String> = []
+
+    /// نص التجربة المجانية إن كان للمنتج عرض تجربة مجانية والمستخدم مؤهل له.
+    /// مثال: "7 أيام مجاناً". لا يظهر شيء إن لم يُضف العرض في App Store Connect.
+    func freeTrialText(for product: Product) -> String? {
+        guard introEligibleProductIDs.contains(product.id),
+              let offer = product.subscription?.introductoryOffer,
+              offer.paymentMode == .freeTrial else { return nil }
+        let period = offer.period
+        switch period.unit {
+        case .day:
+            return period.value == 1 ? "يوم مجاناً" : "\(period.value) أيام مجاناً"
+        case .week:
+            let days = period.value * 7
+            return "\(days) أيام مجاناً"
+        case .month:
+            return period.value == 1 ? "شهر مجاناً" : "\(period.value) أشهر مجاناً"
+        case .year:
+            return "سنة مجاناً"
+        @unknown default:
+            return nil
+        }
+    }
+
+    /// يقرأ أهلية العرض التمهيدي لكل اشتراك متجدد
+    private func refreshIntroEligibility() async {
+        var eligible: Set<String> = []
+        for product in products {
+            guard let subscription = product.subscription,
+                  subscription.introductoryOffer != nil else { continue }
+            if await subscription.isEligibleForIntroOffer {
+                eligible.insert(product.id)
+            }
+        }
+        introEligibleProductIDs = eligible
+    }
+
+    // MARK: - نسبة توفير السنوي (محسوبة من أسعار المتجر)
+    /// مقارنة سعر السنوي بسعر 12 شهراً. nil إن لم تتحمل الأسعار أو لا توفير.
+    var yearlySavingsPercent: Int? {
+        guard let monthly = monthlyProduct, let yearly = yearlyProduct else { return nil }
+        let twelveMonths = NSDecimalNumber(decimal: monthly.price).doubleValue * 12
+        let yearlyPrice = NSDecimalNumber(decimal: yearly.price).doubleValue
+        guard twelveMonths > 0, yearlyPrice < twelveMonths else { return nil }
+        let percent = Int(((twelveMonths - yearlyPrice) / twelveMonths * 100).rounded(.down))
+        return percent >= 5 ? percent : nil
+    }
+
+    /// الشارة المعروضة على بطاقة الخطة
+    func badge(for type: PlanType) -> String? {
+        if type == .yearly, let percent = yearlySavingsPercent {
+            return "وفّر \(percent)%"
+        }
+        return type.badge
+    }
+
     func activateAdFreeReward() {
         adFreeUntil = Date().addingTimeInterval(2 * 60 * 60) // ساعتين
     }
@@ -144,6 +229,7 @@ final class SubscriptionManager: ObservableObject {
         do {
             let storeProducts = try await Product.products(for: SubscriptionProducts.allIDs)
             products = storeProducts.sorted { $0.price < $1.price }
+            await refreshIntroEligibility()
             isLoading = false
         } catch {
             errorMessage = "تعذر تحميل خطط الاشتراك"
@@ -429,7 +515,7 @@ struct PaywallView: View {
                     HStack {
                         Text(type.rawValue)
                             .font(.headline)
-                        if let badge = type.badge {
+                        if let badge = subscriptionManager.badge(for: type) {
                             Text(badge)
                                 .font(.caption2)
                                 .fontWeight(.bold)
@@ -443,6 +529,12 @@ struct PaywallView: View {
                     Text(product.displayPrice + (type == .lifetime ? "" : type == .yearly ? "/سنة" : "/شهر"))
                         .font(.subheadline)
                         .foregroundStyle(selectedPlan == product.id ? .white.opacity(0.8) : .secondary)
+                    if let trial = subscriptionManager.freeTrialText(for: product) {
+                        Text("\(trial)، ثم يتجدد تلقائياً")
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(selectedPlan == product.id ? .white : .green)
+                    }
                 }
 
                 Spacer()
@@ -483,7 +575,7 @@ struct PaywallView: View {
                     HStack {
                         Text(title)
                             .font(.headline)
-                        if let badge = type.badge {
+                        if let badge = subscriptionManager.badge(for: type) {
                             Text(badge)
                                 .font(.caption2)
                                 .fontWeight(.bold)
@@ -522,6 +614,15 @@ struct PaywallView: View {
     }
 
     // MARK: - زرار الشراء
+    /// "ابدأ التجربة المجانية" إن كانت الخطة المختارة فيها تجربة مجانية للمستخدم
+    private var purchaseButtonTitle: String {
+        if let product = subscriptionManager.products.first(where: { $0.id == selectedPlan }),
+           subscriptionManager.freeTrialText(for: product) != nil {
+            return "ابدأ التجربة المجانية"
+        }
+        return "اشترك الآن"
+    }
+
     private var purchaseButton: some View {
         VStack(spacing: 8) {
             Button {
@@ -551,7 +652,7 @@ struct PaywallView: View {
                             .progressViewStyle(.circular)
                             .tint(.white)
                     } else {
-                        Text("اشترك الآن")
+                        Text(purchaseButtonTitle)
                             .font(.headline)
                             .fontWeight(.bold)
                     }
