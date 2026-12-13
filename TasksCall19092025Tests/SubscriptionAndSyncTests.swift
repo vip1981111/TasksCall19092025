@@ -178,6 +178,29 @@ struct SubscriptionAndSyncTests {
         #expect(manager.adFreeUntil == future)
         #expect(manager.isAdFreeFromReward == true)
     }
+
+    @Test("شاشة الاشتراك تظهر مرة واحدة فقط بعد 5 إنجازات لغير المشترك")
+    func upsellShowsOnceAfterFiveCompletions() {
+        // المشترك أو من في تجربة لا يرى العرض؛ لا يُختبر هنا
+        guard !TrialService.shared.isTrialActive else { return }
+        let defaults = UserDefaults.standard
+        let keys = ["upsell.completedTasksCount", "upsell.paywallShown"]
+        keys.forEach { defaults.removeObject(forKey: $0) }
+        defer { keys.forEach { defaults.removeObject(forKey: $0) } }
+
+        let manager = SubscriptionManager()
+        guard manager.purchasedProductIDs.isEmpty else { return }
+        for _ in 1..<SubscriptionManager.upsellAfterCompletions {
+            #expect(manager.registerTaskCompletion() == false)
+        }
+        #expect(manager.showUpsellPaywall == false)
+        #expect(manager.registerTaskCompletion() == true)
+        #expect(manager.showUpsellPaywall == true)
+        manager.showUpsellPaywall = false
+        // لا يتكرر بعد ذلك
+        #expect(manager.registerTaskCompletion() == false)
+        #expect(manager.showUpsellPaywall == false)
+    }
 }
 
 /*

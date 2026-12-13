@@ -30,6 +30,7 @@ struct ContentView: View {
     @State private var renamingPage: TaskPage? = nil
     @State private var renameText: String = ""
     @State private var isShowingSettings: Bool = false
+    @State private var showPaywall: Bool = false
     @State private var showAddDuplicateAlert: Bool = false
     @State private var showRenameDuplicateAlert: Bool = false
     @State private var showFolderRenameDuplicateAlert: Bool = false
@@ -197,21 +198,21 @@ struct ContentView: View {
                     #if !targetEnvironment(macCatalyst)
                     if !subscriptionManager.isPremium && !subscriptionManager.isAdFreeFromReward {
                         VStack(spacing: 0) {
-                            // زر إخفاء الإعلانات بمشاهدة إعلان مكافأة
+                            // زر إزالة الإعلانات — يفتح شاشة الاشتراك (بدل إخفائها ساعتين مقابل إعلان)
                             Button {
-                                rewardedAd.showAd {
-                                    subscriptionManager.activateAdFreeReward()
-                                }
+                                showPaywall = true
                             } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "play.rectangle.fill")
+                                    Image(systemName: "crown.fill")
                                         .font(.caption2)
-                                    Text("شاهد إعلان لإخفاء الإعلانات ساعتين")
+                                    Text("إزالة الإعلانات مع أنجز PRO")
                                         .font(.caption2)
+                                        .fontWeight(.semibold)
                                 }
                                 .foregroundStyle(.blue)
                                 .padding(.vertical, 4)
                             }
+                            .accessibilityIdentifier("removeAdsButton")
 
                             AdaptiveBannerAdView()
                                 .frame(height: 50)
@@ -295,6 +296,15 @@ struct ContentView: View {
             }
             .sheet(isPresented: $isShowingSettings) {
                 SettingsView(store: store).forceRTL()
+            }
+            .sheet(isPresented: $showPaywall) {
+                PaywallView().forceRTL()
+            }
+            .onChange(of: subscriptionManager.showUpsellPaywall) { _, shouldShow in
+                // عرض الاشتراك مرة واحدة بعد إنجاز عدد من المهام (يقرره SubscriptionManager)
+                guard shouldShow else { return }
+                subscriptionManager.showUpsellPaywall = false
+                showPaywall = true
             }
             .sheet(isPresented: $showPriorityPickerForNew) {
                 NavigationStack {
