@@ -8,6 +8,29 @@
 import SwiftUI
 import Combine
 
+// MARK: - مهلة الإعلان البيني بعد شاشة الاشتراك
+/// بعد إغلاق شاشة الاشتراك لا يُعرض أي إعلان بيني لمدة `duration` على الأقل،
+/// حتى لا يُعاقَب المستخدم بإعلان لأنه أغلق عرض الاشتراك.
+/// الوقت يُحفظ في UserDefaults: PaywallView تكتبه، ومدير الإعلان البيني يقرؤه.
+enum PaywallAdCooldown {
+    /// دقيقتان
+    static let duration: TimeInterval = 120
+    static let lastClosedKey = "paywall.lastClosedAt"
+
+    /// تُستدعى عند ظهور شاشة الاشتراك وعند إغلاقها.
+    static func markClosed(at date: Date = Date(), defaults: UserDefaults = .standard) {
+        defaults.set(date.timeIntervalSince1970, forKey: lastClosedKey)
+    }
+
+    /// صحيح ما دامت المهلة سارية. وقت إغلاق في المستقبل (تغيّر ساعة الجهاز) لا يُعدّ مهلة.
+    static func isActive(at now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        let stored = defaults.double(forKey: lastClosedKey)
+        guard stored > 0 else { return false }
+        let elapsed = now.timeIntervalSince1970 - stored
+        return elapsed >= 0 && elapsed < duration
+    }
+}
+
 #if !targetEnvironment(macCatalyst)
 import GoogleMobileAds
 
@@ -111,19 +134,27 @@ final class InterstitialAdManager: NSObject, ObservableObject, GADFullScreenCont
 
     /// يُستدعى عند تحويل مهمة إلى «منجزة» فقط.
     /// adFree: صحيح إذا كان المستخدم مشتركاً أو مفعّلاً مكافأة إخفاء الإعلانات.
-    func trackAction(adFree: Bool) {
+    func trackAction(adFree: Bool, now: Date = Date(), defaults: UserDefaults = .standard) {
         guard !adFree else { return }
         completedActions += 1
-        guard completedActions >= showEveryNActions else { return }
-        guard Date().timeIntervalSince(launchDate) >= gracePeriodAfterLaunch else { return }
-        if let last = lastAdShownAt, Date().timeIntervalSince(last) < minimumIntervalBetweenAds { return }
+        guard isEligibleToPresent(at: now, defaults: defaults) else { return }
         guard interstitialAd != nil else {
             loadAd()          // غير جاهز: حمّل للمرة القادمة ولا تؤخّر المستخدم
             return
         }
         completedActions = 0
-        lastAdShownAt = Date()
+        lastAdShownAt = now
         showAd()
+    }
+
+    /// كل شروط التوقيت لعرض الإعلان البيني في مكان واحد (عدا جاهزية الإعلان نفسه):
+    /// عتبة المهام، فترة السماح بعد الفتح، الفاصل بين إعلانين، ومهلة ما بعد شاشة الاشتراك.
+    func isEligibleToPresent(at now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        guard completedActions >= showEveryNActions else { return false }
+        guard now.timeIntervalSince(launchDate) >= gracePeriodAfterLaunch else { return false }
+        if let last = lastAdShownAt, now.timeIntervalSince(last) < minimumIntervalBetweenAds { return false }
+        if PaywallAdCooldown.isActive(at: now, defaults: defaults) { return false }
+        return true
     }
 
     func showAd() {

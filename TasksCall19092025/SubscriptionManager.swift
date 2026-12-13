@@ -419,6 +419,9 @@ struct PaywallView: View {
                 }
             }
         }
+        // لا إعلان بيني لدقيقتين بعد إغلاق هذه الشاشة، من أي مكان فُتحت منه
+        .onAppear { PaywallAdCooldown.markClosed() }
+        .onDisappear { PaywallAdCooldown.markClosed() }
     }
 
     // MARK: - العنوان

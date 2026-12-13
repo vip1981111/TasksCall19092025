@@ -95,5 +95,61 @@ struct ImportAndAdsTests {
         // يثبت عدم إهدار مهام المستخدم عند عدم جاهزية الإعلان أو أثناء فترة السماح.
         #expect(manager.completedActions == 5)
     }
+
+    @Test("لا إعلان بيني لدقيقتين بعد إغلاق شاشة الاشتراك")
+    func noInterstitialForTwoMinutesAfterPaywallCloses() throws {
+        let suiteName = "test.paywallCooldown.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let manager = InterstitialAdManager()
+        let launch = Date()
+        // خمس مهام منجزة داخل فترة السماح: العتبة تتحقق ولا يُطلب أي إعلان من الشبكة.
+        for _ in 0..<manager.showEveryNActions {
+            manager.trackAction(adFree: false, now: launch, defaults: defaults)
+        }
+        #expect(manager.completedActions == manager.showEveryNActions)
+
+        // خط الأساس: بلا شاشة اشتراك، الإعلان مسموح بعد فترة السماح.
+        let closedAt = launch.addingTimeInterval(600)
+        #expect(manager.isEligibleToPresent(at: closedAt, defaults: defaults))
+
+        // أُغلقت شاشة الاشتراك: ممنوع فوراً وحتى آخر ثانية قبل الدقيقتين.
+        PaywallAdCooldown.markClosed(at: closedAt, defaults: defaults)
+        #expect(!manager.isEligibleToPresent(at: closedAt, defaults: defaults))
+        #expect(!manager.isEligibleToPresent(at: closedAt.addingTimeInterval(1), defaults: defaults))
+        #expect(!manager.isEligibleToPresent(at: closedAt.addingTimeInterval(119), defaults: defaults))
+
+        // مهمة منجزة أثناء المهلة لا تعرض إعلاناً ولا تُهدر العدّاد.
+        manager.trackAction(adFree: false, now: closedAt.addingTimeInterval(30), defaults: defaults)
+        #expect(manager.completedActions == manager.showEveryNActions + 1)
+
+        // بعد دقيقتين كاملتين يعود الإعلان مسموحاً.
+        #expect(manager.isEligibleToPresent(at: closedAt.addingTimeInterval(120), defaults: defaults))
+
+        // إغلاق ثانٍ يبدأ مهلة جديدة من وقته.
+        let secondClose = closedAt.addingTimeInterval(300)
+        PaywallAdCooldown.markClosed(at: secondClose, defaults: defaults)
+        #expect(!manager.isEligibleToPresent(at: secondClose.addingTimeInterval(100), defaults: defaults))
+        #expect(manager.isEligibleToPresent(at: secondClose.addingTimeInterval(121), defaults: defaults))
+    }
+
+    @Test("مهلة شاشة الاشتراك: الحدود ووقت الإغلاق في المستقبل")
+    func paywallCooldownBoundaries() throws {
+        let suiteName = "test.paywallCooldown.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now = Date()
+        #expect(PaywallAdCooldown.duration >= 120)
+        // لم تُغلق الشاشة قط: لا مهلة.
+        #expect(!PaywallAdCooldown.isActive(at: now, defaults: defaults))
+        PaywallAdCooldown.markClosed(at: now, defaults: defaults)
+        #expect(PaywallAdCooldown.isActive(at: now, defaults: defaults))
+        #expect(PaywallAdCooldown.isActive(at: now.addingTimeInterval(119.9), defaults: defaults))
+        #expect(!PaywallAdCooldown.isActive(at: now.addingTimeInterval(120), defaults: defaults))
+        // ساعة الجهاز رجعت للخلف: وقت الإغلاق صار في المستقبل، فلا تُحجب الإعلانات بلا نهاية.
+        #expect(!PaywallAdCooldown.isActive(at: now.addingTimeInterval(-3600), defaults: defaults))
+    }
     #endif
 }
