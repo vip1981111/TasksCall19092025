@@ -349,10 +349,16 @@ struct ContentView: View {
                     ZStack {
                         Color.black.opacity(0.25).ignoresSafeArea().onTapGesture { showAddTaskSheet = false }
                         VStack(alignment: .leading, spacing: 12) {
+                            // «إلغاء» و«إضافة» في رأس البطاقة: بعيدان عن لوحة المفاتيح وعن زر «تم» العائم فوقها،
+                            // فيبقيان قابلين للضغط على الشاشات الصغيرة مهما كان ارتفاع لوحة المفاتيح.
                             HStack {
+                                Button("إلغاء") { showAddTaskSheet = false }
+                                Spacer()
                                 Text("مهمة جديدة").font(.headline)
                                 Spacer()
-                                Button { showAddTaskSheet = false } label: { Image(systemName: "xmark.circle.fill").imageScale(.medium).foregroundStyle(.secondary) }
+                                Button("إضافة") { addTask(); showAddTaskSheet = false }
+                                    .fontWeight(.semibold)
+                                    .disabled(newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || currentPage == nil || currentPage?.isDaily == true)
                             }
                             TextField("عنوان المهمة", text: $newTaskTitle)
                                 .focused($isTextFieldFocused)
@@ -380,12 +386,6 @@ struct ContentView: View {
                                     .background(Color.secondary.opacity(0.12))
                                     .clipShape(Capsule())
                                 }
-                            }
-                            HStack {
-                                Button("إلغاء") { showAddTaskSheet = false }
-                                Spacer()
-                                Button("إضافة") { addTask(); showAddTaskSheet = false }
-                                    .disabled(newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || currentPage == nil || currentPage?.isDaily == true)
                             }
                         }
                         .padding(16)
