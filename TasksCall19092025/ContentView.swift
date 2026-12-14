@@ -355,6 +355,7 @@ struct ContentView: View {
                                 Button { showAddTaskSheet = false } label: { Image(systemName: "xmark.circle.fill").imageScale(.medium).foregroundStyle(.secondary) }
                             }
                             TextField("عنوان المهمة", text: $newTaskTitle)
+                                .focused($isTextFieldFocused)
                                 .accessibilityIdentifier("newTaskField")
                                 .textFieldStyle(.roundedBorder)
                                 .submitLabel(.done)
@@ -457,6 +458,7 @@ struct ContentView: View {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(theme.secondaryTextColor)
                 TextField("ابحث في المهام", text: $searchText).textInputAutocapitalization(.never)
+                    .focused($isTextFieldFocused)
                     .accessibilityIdentifier("searchField")
             }
             .padding(.horizontal).padding(.vertical, 10)

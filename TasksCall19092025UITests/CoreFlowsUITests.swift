@@ -634,7 +634,11 @@ final class CoreFlowsUITests: XCTestCase {
         tap(search, "حقل البحث لم يظهر")
         try XCTSkipUnless(app.keyboards.firstMatch.waitForExistence(timeout: 5),
                           "لوحة المفاتيح البرمجية لا تظهر في هذا المحاكي")
-        disappears(removeAds, "زر إزالة الإعلانات بقي ظاهراً مع لوحة المفاتيح")
+        // الشريط يبقى في الشجرة بارتفاع صفر (حتى لا يُعاد تحميل الإعلان)، فالمعيار أنه لم يعد مرئياً ولا قابلاً للضغط.
+        let hidden = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false OR hittable == false"), object: removeAds)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed,
+                       "زر إزالة الإعلانات بقي ظاهراً مع لوحة المفاتيح")
 
         search.typeText("\n")
         appears(removeAds, "زر إزالة الإعلانات لم يعد بعد إخفاء لوحة المفاتيح")
@@ -655,6 +659,10 @@ final class CoreFlowsUITests: XCTestCase {
         if app.keyboards.count > 0 {
             let done = app.toolbars.buttons["تم"]
             if done.exists && done.isHittable { done.tap(); return }
+            // في iOS 26 قد يظهر «تم» زراً عائماً فوق لوحة المفاتيح لا داخل شريط أدوات.
+            let floatingDone = app.buttons.matching(
+                NSPredicate(format: "label == 'تم' AND identifier != 'editToggleButton'")).firstMatch
+            if floatingDone.exists && floatingDone.isHittable { floatingDone.tap(); return }
             // الزر يبدّل شريط المجلدات؛ الضغط مرتين يعيد حالة التخطيط السابقة.
             let folders = app.buttons["folderMenuButton"]
             folders.tap()
@@ -712,11 +720,21 @@ final class CoreFlowsUITests: XCTestCase {
     private func clear(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         appears(field, "حقل النص المراد مسحه لم يظهر", file: file, line: line)
         field.tap()
-        let budget = currentText(of: field).count + 2
-        var attempts = 0
-        while !currentText(of: field).isEmpty && attempts < budget {
-            field.typeText(XCUIKeyboardKey.delete.rawValue)
-            attempts += 1
+        // في نص مختلط (عربي + لاتيني) قد يقع المؤشر وسط النص بعد الضغط، فيبقى جزء بعده.
+        // نعيد وضع المؤشر عند مواضع مختلفة حتى يفرغ الحقل فعلاً؛ التأكيد أدناه لا يتغيّر.
+        let offsets: [CGFloat] = [-1, 0.98, 0.02, 0.5]
+        for offset in offsets where !currentText(of: field).isEmpty {
+            if offset >= 0 {
+                field.coordinate(withNormalizedOffset: CGVector(dx: offset, dy: 0.5)).tap()
+            }
+            let budget = currentText(of: field).count + 2
+            var attempts = 0
+            while !currentText(of: field).isEmpty && attempts < budget {
+                let before = currentText(of: field)
+                field.typeText(XCUIKeyboardKey.delete.rawValue)
+                attempts += 1
+                if currentText(of: field) == before { break }
+            }
         }
         XCTAssertTrue(currentText(of: field).isEmpty,
                       "تعذّر مسح حقل النص؛ ما زال يحوي: \(currentText(of: field))",
