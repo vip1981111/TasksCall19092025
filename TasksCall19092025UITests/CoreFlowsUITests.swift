@@ -623,6 +623,24 @@ final class CoreFlowsUITests: XCTestCase {
         add(attachment)
     }
 
+    // شريط الإعلان وزر «إزالة الإعلانات» يختفيان مع لوحة المفاتيح ويعودان بعدها.
+    func test18_AdStripHiddenWhileKeyboardVisible() throws {
+        let removeAds = app.buttons["removeAdsButton"]
+        // المشترك أو من في تجربة PRO لا يرى الشريط أصلاً؛ لا شيء يُختبر عندها.
+        try XCTSkipUnless(removeAds.waitForExistence(timeout: 5), "شريط الإعلان غير ظاهر في هذه البيئة")
+        XCTAssertTrue(removeAds.isHittable, "زر إزالة الإعلانات ظاهر لكن لا يمكن الضغط عليه قبل الكتابة")
+
+        let search = app.textFields["searchField"]
+        tap(search, "حقل البحث لم يظهر")
+        try XCTSkipUnless(app.keyboards.firstMatch.waitForExistence(timeout: 5),
+                          "لوحة المفاتيح البرمجية لا تظهر في هذا المحاكي")
+        disappears(removeAds, "زر إزالة الإعلانات بقي ظاهراً مع لوحة المفاتيح")
+
+        search.typeText("\n")
+        appears(removeAds, "زر إزالة الإعلانات لم يعد بعد إخفاء لوحة المفاتيح")
+        XCTAssertTrue(removeAds.isHittable, "زر إزالة الإعلانات عاد لكن لا يمكن الضغط عليه")
+    }
+
     private func unique(_ prefix: String) -> String { "\(prefix) \(UUID().uuidString.prefix(8))" }
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
     private func chip(_ name: String) -> XCUIElement { element("pageChip-\(name)") }

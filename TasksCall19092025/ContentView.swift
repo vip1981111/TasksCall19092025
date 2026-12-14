@@ -31,6 +31,9 @@ struct ContentView: View {
     @State private var renameText: String = ""
     @State private var isShowingSettings: Bool = false
     @State private var showPaywall: Bool = false
+    /// شريط الإعلان وزر «إزالة الإعلانات» يُخفيان ما دامت لوحة المفاتيح ظاهرة،
+    /// ليبقى للقائمة ولبطاقة المهمة الجديدة كل المساحة فوقها (خصوصاً على الشاشات الصغيرة).
+    @State private var isKeyboardVisible: Bool = false
     @State private var showAddDuplicateAlert: Bool = false
     @State private var showRenameDuplicateAlert: Bool = false
     @State private var showFolderRenameDuplicateAlert: Bool = false
@@ -217,6 +220,18 @@ struct ContentView: View {
                             AdaptiveBannerAdView()
                                 .frame(height: 50)
                                 .padding(.bottom, 4)
+                        }
+                        // يبقى الشريط في الشجرة (لا يُعاد تحميل الإعلان)، لكنه بلا ارتفاع ولا لمس أثناء الكتابة.
+                        .frame(height: isKeyboardVisible ? 0 : nil)
+                        .clipped()
+                        .opacity(isKeyboardVisible ? 0 : 1)
+                        .allowsHitTesting(!isKeyboardVisible)
+                        .accessibilityHidden(isKeyboardVisible)
+                        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                            isKeyboardVisible = true
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                            isKeyboardVisible = false
                         }
                     } else if subscriptionManager.isAdFreeFromReward && !subscriptionManager.isPremium {
                         // إظهار الوقت المتبقي لإخفاء الإعلانات
