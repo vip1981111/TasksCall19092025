@@ -21,6 +21,7 @@ struct TaskRowContainer: View {
     @EnvironmentObject private var interstitialAd: InterstitialAdManager
     @EnvironmentObject private var subscriptionManager: SubscriptionManager
     @EnvironmentObject private var themeManager: ThemeManager
+    @Environment(\.editMode) private var editMode
 
     var body: some View {
         HStack(spacing: 0) {
@@ -69,28 +70,32 @@ struct TaskRowContainer: View {
                     .accessibilityIdentifier("taskFromDaily-\(task.title)")
             }
         }
+        // في وضع التحرير تُفرَّغ قائمة السياق: الضغط المطوّل على مقبض الترتيب كان يفتحها بدل السحب (iOS 27)،
+        // ورفع الإصبع فوقها قد يغيّر المهمة دون قصد. القائمة الفارغة لا تظهر، وهوية الصف لا تتغيّر.
         .contextMenu {
-            ForEach(TaskPriority.allCases) { p in
-                Button { task.priority = p } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "circle.fill").foregroundStyle(p.color)
-                        Text(p.title).foregroundStyle(p.color)
-                        Spacer()
-                        if p == task.priority { Image(systemName: "checkmark").foregroundStyle(p.color) }
+            if editMode?.wrappedValue.isEditing != true {
+                ForEach(TaskPriority.allCases) { p in
+                    Button { task.priority = p } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "circle.fill").foregroundStyle(p.color)
+                            Text(p.title).foregroundStyle(p.color)
+                            Spacer()
+                            if p == task.priority { Image(systemName: "checkmark").foregroundStyle(p.color) }
+                        }
                     }
                 }
-            }
-            Button(task.isInDaily ? "إزالة من اليومي" : "إضافة إلى اليومي") { onToggleDaily(!task.isInDaily) }
-            Menu("نقل إلى صفحة") {
-                ForEach(store.pages) { page in
-                    if !page.isDaily,
-                       let currentPageID = store.pages.first(where: { $0.tasks.contains(where: { $0.id == task.id }) })?.id,
-                       page.id != currentPageID {
-                        Button(page.name) { onMoveToPage(page.id) }
+                Button(task.isInDaily ? "إزالة من اليومي" : "إضافة إلى اليومي") { onToggleDaily(!task.isInDaily) }
+                Menu("نقل إلى صفحة") {
+                    ForEach(store.pages) { page in
+                        if !page.isDaily,
+                           let currentPageID = store.pages.first(where: { $0.tasks.contains(where: { $0.id == task.id }) })?.id,
+                           page.id != currentPageID {
+                            Button(page.name) { onMoveToPage(page.id) }
+                        }
                     }
                 }
+                Button(task.isDone ? "وضع غير منجز" : "وضع منجز") { toggleDone() }
             }
-            Button(task.isDone ? "وضع غير منجز" : "وضع منجز") { toggleDone() }
         }
     }
 

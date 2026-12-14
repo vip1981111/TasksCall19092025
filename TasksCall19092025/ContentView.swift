@@ -516,21 +516,28 @@ struct ContentView: View {
     // MARK: - Pages Bar
 
     private var chipsPagesBar: some View {
-        ZStack(alignment: .trailing) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if let daily = store.dailyPage { pageChip(for: daily) }
-                    ForEach(visibleNonDailyPages) { page in pageChip(for: page) }
-                    Capsule()
-                        .fill(themeManager.currentTheme.unselectedChipBackground.opacity(0))
-                        .frame(width: 1, height: 36)
-                        .contentShape(Capsule())
-                        .dropDestination(for: String.self) { items, _ in
-                            handlePageDropAtEnd(items)
-                        }
+        // زر + بجانب الكبسولات لا فوقها: كان يغطي آخر صفحة (المنشأة حديثاً) فيقع الضغط عليه بدلها.
+        HStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let daily = store.dailyPage { pageChip(for: daily).id(daily.id) }
+                        ForEach(visibleNonDailyPages) { page in pageChip(for: page).id(page.id) }
+                        Capsule()
+                            .fill(themeManager.currentTheme.unselectedChipBackground.opacity(0))
+                            .frame(width: 1, height: 36)
+                            .contentShape(Capsule())
+                            .dropDestination(for: String.self) { items, _ in
+                                handlePageDropAtEnd(items)
+                            }
+                    }
+                    .padding(.horizontal)
                 }
-                .padding(.leading)
-                .padding(.trailing, 56) // مساحة لزر + حتى لا يغطي آخر صفحة
+                // الصفحة المختارة (ومنها المنشأة للتو) تُمرَّر إلى المنتصف فلا تبقى مقصوصة عند الحافة.
+                .onChange(of: selectedPageID) { _, id in
+                    guard let id else { return }
+                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                }
             }
             Button { isAddingPage = true } label: {
                 Image(systemName: "plus.circle.fill").font(.title2).padding(10).background(Color(.systemBackground)).clipShape(Circle()).shadow(color: .black.opacity(0.15), radius: 3, x: 0, y: 1)
