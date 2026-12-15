@@ -250,7 +250,9 @@ struct ContentView: View {
                     #endif
                 }
 
-                if currentPage?.isDaily != true {
+                // يختفي أثناء بطاقة «مهمة جديدة»: لوحة المفاتيح ترفعه، فيقع على iPhone SE خلف زر «إضافة» تماماً
+                // ويحجبه عن إمكانية الوصول.
+                if currentPage?.isDaily != true && !showAddTaskSheet {
                     Button {
                         hapticLightTap()
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
@@ -267,7 +269,8 @@ struct ContentView: View {
                     .accessibilityLabel("إضافة مهمة جديدة")
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
+            // طبقة فوق المحتوى لا هامش يدفعه: اختفاء التنبيه كان يرفع الصفوف تحت الإصبع فيُسحب الصف الخطأ.
+            .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
                     if sortDisabledNotice {
                         Text("أُوقف الترتيب بالأولوية لتتمكن من الترتيب يدوياً")
