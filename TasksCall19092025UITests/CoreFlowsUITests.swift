@@ -213,6 +213,11 @@ final class CoreFlowsUITests: XCTestCase {
     }
 
     func test07_EditButtonWorksInDefaultState() {
+        // قد تنتظر الأداة 60 ثانية بعد الضغط؛ نُبقي التنبيه للتحقق دون تغيير مدة المستخدم.
+        app.terminate()
+        app.launchEnvironment["UITEST_HOLD_SORT_NOTICE"] = "1"
+        app.launch()
+        selectAllFolders()
         prepareDefaultReorderState()
         defer { restoreReorderState() }
         let titles = [unique("أ"), unique("ب"), unique("ج")]

@@ -815,10 +815,18 @@ struct ContentView: View {
 
     // MARK: - Helpers
 
+    private var sortDisabledNoticeSeconds: Double {
+        #if DEBUG
+        // مدة أطول لاختبارات الواجهة فقط؛ لا تدخل في إصدار Release.
+        if ProcessInfo.processInfo.environment["UITEST_HOLD_SORT_NOTICE"] == "1" { return 180 }
+        #endif
+        return 2.5
+    }
+
     private func showSortDisabledNotice() {
         withAnimation { sortDisabledNotice = true }
         Task {
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(sortDisabledNoticeSeconds))
             withAnimation { sortDisabledNotice = false }
         }
     }
