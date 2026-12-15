@@ -689,6 +689,20 @@ final class CoreFlowsUITests: XCTestCase {
 
     private func tap(_ item: XCUIElement, _ message: String) {
         appears(item, message)
+        // تشخيص فقط: يُرفق شجرة العناصر وإطار العنصر لحظة عدم القابلية للضغط. التأكيد أدناه لا يتغيّر.
+        if !item.isHittable {
+            let diagnosis = XCTAttachment(string: """
+                العنصر: \(message)
+                إطار العنصر: \(item.frame)
+                إطار النافذة: \(app.windows.firstMatch.frame)
+                لوحات المفاتيح: \(app.keyboards.count) — إطار أولها: \(app.keyboards.firstMatch.exists ? "\(app.keyboards.firstMatch.frame)" : "لا توجد")
+
+                \(app.debugDescription)
+                """)
+            diagnosis.name = "شجرة-العناصر-عند-عدم-القابلية-للضغط"
+            diagnosis.lifetime = .keepAlways
+            add(diagnosis)
+        }
         XCTAssertTrue(item.isHittable, "العنصر موجود لكن لا يمكن الضغط عليه: \(message)")
         item.tap()
     }
