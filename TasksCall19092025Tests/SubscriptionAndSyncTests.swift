@@ -30,7 +30,7 @@ private func backupData(pages: [TaskPage]) throws -> Data {
 @MainActor
 @Suite(.serialized)
 struct SubscriptionAndSyncTests {
-    private func withStore(_ body: (TasksStore, URL, String) throws -> Void) throws {
+    private func withStore(seed: [TaskPage]? = nil, _ body: (TasksStore, URL, String) throws -> Void) throws {
         let defaults = UserDefaults.standard
         let keys = ["notificationsEnabled", "cloudKitSyncEnabled"]
         let previous = keys.map { defaults.object(forKey: $0) }
@@ -43,8 +43,28 @@ struct SubscriptionAndSyncTests {
         }
         let filename = uniqueFilename()
         defer { cleanUp(filename) }
+        // كتابة البذرة قبل الإنشاء تحاكي ملف بيانات موجوداً من إصدار سابق.
+        if let seed {
+            try JSONEncoder().encode(seed).write(to: documentsDirectory().appendingPathComponent(filename))
+        }
         let store = TasksStore(filename: filename)
         try body(store, documentsDirectory().appendingPathComponent(filename), filename)
+    }
+
+    /// صفحات كما يحفظها الإصدار 1.6.0: بلا `folderName` ولا `sortIndex` ولا `modifiedAt`.
+    private func legacyPages(ids: [UUID]) -> [TaskPage] {
+        [TaskPage(name: "اليومي", isDaily: true)]
+            + zip(ids, ["عمل", "برمجة", "دراسة"]).map { TaskPage(id: $0.0, name: $0.1) }
+    }
+
+    /// صفحات الجهاز الذي نظّمها المستخدم في مجلدات وبترتيب مخصص قبل ساعة.
+    private func organizedPages(ids: [UUID]) -> [TaskPage] {
+        let earlier = Date().addingTimeInterval(-3600)
+        return [
+            TaskPage(id: ids[0], name: "عمل", folderName: "الدوام", sortIndex: 2, modifiedAt: earlier),
+            TaskPage(id: ids[1], name: "برمجة", folderName: "تقنية", sortIndex: 0, modifiedAt: earlier),
+            TaskPage(id: ids[2], name: "دراسة", folderName: nil, sortIndex: 1, modifiedAt: earlier),
+        ]
     }
 
     private func verifyDuplicateNameMerge(remoteIsNewer: Bool) throws {
@@ -87,6 +107,41 @@ struct SubscriptionAndSyncTests {
         return try backupData(pages: [TaskPage(name: "سحابي", tasks: [
             TaskItem(title: "مهمة سحابية تجريبية", priority: .high)
         ])])
+    }
+
+    @Test("ترقيم الترحيل عند أول تحميل لا يختم تاريخ تعديل الصفحات")
+    func migrationNumberingDoesNotStampModifiedAt() throws {
+        let ids = [UUID(), UUID(), UUID()]
+        try withStore(seed: legacyPages(ids: ids)) { store, _, _ in
+            let pages = store.pages.filter { !$0.isDaily }
+            try #require(pages.count == 3)
+            #expect(pages.allSatisfy { $0.sortIndex != nil })
+            #expect(pages.allSatisfy { $0.modifiedAt == nil })
+            #expect(pages.allSatisfy { $0.folderName == nil })
+        }
+    }
+
+    @Test("جهاز محدَّث للتوّ لا يمسح مجلدات الجهاز الآخر ولا ترتيب صفحاته")
+    func freshlyUpgradedDeviceDoesNotWipeFolders() throws {
+        let ids = [UUID(), UUID(), UUID()]
+        try withStore(seed: legacyPages(ids: ids)) { store, _, _ in
+            let organized = organizedPages(ids: ids)
+            let upgraded = store.pages
+            // الجهاز المنظَّم يستقبل صفحات الجهاز المحدَّث للتوّ.
+            let onOrganized = try JSONDecoder().decode(SyncBackup.self, from: store.mergeData(
+                local: try backupData(pages: organized), remote: try backupData(pages: upgraded)))
+            // الجهاز المحدَّث للتوّ يستقبل صفحات الجهاز المنظَّم.
+            let onUpgraded = try JSONDecoder().decode(SyncBackup.self, from: store.mergeData(
+                local: try backupData(pages: upgraded), remote: try backupData(pages: organized)))
+            for merged in [onOrganized, onUpgraded] {
+                for expected in organized {
+                    let page = try #require(merged.pages.first { $0.id == expected.id })
+                    #expect(page.folderName == expected.folderName)
+                    #expect(page.sortIndex == expected.sortIndex)
+                }
+                #expect(merged.pages.filter { !$0.isDaily }.count == 3)
+            }
+        }
     }
 
     @Test("الدمج باسم مكرر يأخذ الأحدث")
