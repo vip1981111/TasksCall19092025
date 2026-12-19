@@ -503,19 +503,22 @@ final class TasksStore: ObservableObject {
         applySortIndices(orderedNonDailyPages)
     }
 
+    /// ترقيم الترحيل عند أول تحميل لبيانات قديمة بلا `sortIndex`.
+    /// لا يختم `modifiedAt`: الترقيم هنا ليس تعديلاً من المستخدم، وختمه بتاريخ «الآن»
+    /// كان يجعل صفحات جهاز محدَّث للتوّ تبدو أحدث فتمسح عند الدمج مجلدات الجهاز الآخر وترتيب صفحاته.
     private func normalizeSortIndicesIfNeeded() {
         guard pages.contains(where: { !$0.isDaily && $0.sortIndex == nil }) else { return }
-        normalizeSortIndices()
+        applySortIndices(orderedNonDailyPages, stampModified: false)
     }
 
-    private func applySortIndices(_ ordered: [TaskPage]) {
+    private func applySortIndices(_ ordered: [TaskPage], stampModified: Bool = true) {
         var updated = pages
         let now = Date()
         for (index, page) in ordered.enumerated() {
             guard let i = updated.firstIndex(where: { $0.id == page.id }),
                   updated[i].sortIndex != index else { continue }
             updated[i].sortIndex = index
-            updated[i].modifiedAt = now
+            if stampModified { updated[i].modifiedAt = now }
         }
         guard updated != pages else { return }
         withAnimation { pages = updated }
