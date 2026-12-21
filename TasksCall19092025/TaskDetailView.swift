@@ -18,19 +18,30 @@ struct TaskDetailView: View {
     let taskID: UUID
     var onToggleDaily: (Bool) -> Void
     @EnvironmentObject private var store: TasksStore
+    @EnvironmentObject private var interstitialAd: InterstitialAdManager
+    @EnvironmentObject private var subscriptionManager: SubscriptionManager
     @EnvironmentObject private var themeManager: ThemeManager
 
     @State private var newStepTitle: String = ""
     @State private var isPhotoPickerPresented: Bool = false
     @State private var isFileImporterPresented: Bool = false
     @State private var isDocumentScannerPresented: Bool = false
-    @State private var previewURLs: [URL] = []
-    @State private var showPreview: Bool = false
+    /// عنصر المعاينة — وجوده نفسه يعني أن لدينا ملفاً صالحاً للعرض.
+    private struct PreviewPayload: Identifiable {
+        let id: UUID
+        let urls: [URL]
+    }
+    @State private var previewPayload: PreviewPayload? = nil
+    @State private var downloadingAttachments: Set<UUID> = []
+    @State private var attachmentStates: [UUID: AttachmentSyncState] = [:]
+    @State private var attachmentOpenFailures: [UUID: String] = [:]
     @State private var renamingAttachment: TaskAttachment? = nil
     @State private var renameAttachmentText: String = ""
     @State private var showRenameAttachmentAlert: Bool = false
     @State private var attachmentPendingDelete: TaskAttachment? = nil
     @State private var showDeleteAttachmentConfirm: Bool = false
+    @State private var attachmentPendingReferenceRemoval: TaskAttachment? = nil
+    @State private var showRemoveReferenceConfirm = false
     @FocusState private var isAnyFieldFocused: Bool
 
     @State private var selectedWeekday: Int = 1
@@ -96,6 +107,8 @@ struct TaskDetailView: View {
                     .padding()
             }
         }
+        .task { await store.syncNowIfEnabled() }
+        .onReceive(store.attachmentSync.$states) { attachmentStates = $0 }
         .navigationTitle("تفاصيل المهمة")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -130,7 +143,9 @@ struct TaskDetailView: View {
             }
         }
         #endif
-        .sheet(isPresented: $showPreview) { QLPreview(urls: previewURLs).ignoresSafeArea() }
+        .sheet(item: $previewPayload) { payload in
+            QLPreview(urls: payload.urls).ignoresSafeArea()
+        }
         .alert("تعديل اسم المرفق", isPresented: $showRenameAttachmentAlert) {
             TextField("اسم المرفق", text: $renameAttachmentText)
             Button("حفظ") {
@@ -138,20 +153,32 @@ struct TaskDetailView: View {
                    let idx = task.attachments.firstIndex(where: { $0.id == target.id }) {
                     let newNameRaw = renameAttachmentText.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !newNameRaw.isEmpty else { return }
-                    let currentExt = task.attachments[idx].fileURL.pathExtension
+                    let currentExt = (task.attachments[idx].fileName as NSString).pathExtension
                     let hasDot = (newNameRaw as NSString).pathExtension.isEmpty == false
                     let finalName = hasDot ? newNameRaw : (currentExt.isEmpty ? newNameRaw : "\(newNameRaw).\(currentExt)")
-                    if let newURL = renameAttachmentOnDisk(task.attachments[idx].fileURL, to: finalName) {
+                    if let newURL = store.renameAttachmentOnDisk(store.resolvedURL(for: task.attachments[idx]), to: finalName) {
                         updateTask { t in
                             t.attachments[idx].fileURL = newURL
                             t.attachments[idx].fileName = newURL.lastPathComponent
                         }
+                        Task { await store.syncNowImmediately() }
                     }
                 }
                 renamingAttachment = nil
             }
             Button("إلغاء", role: .cancel) { renamingAttachment = nil }
         } message: { Text("أدخل الاسم الجديد للمرفق.") }
+        .alert("إزالة المرفق من المهمة", isPresented: $showRemoveReferenceConfirm) {
+            Button("إزالة", role: .destructive) {
+                if let att = attachmentPendingReferenceRemoval {
+                    store.removeAttachmentReference(attachmentID: att.id)
+                }
+                attachmentPendingReferenceRemoval = nil
+            }
+            Button("إلغاء", role: .cancel) { attachmentPendingReferenceRemoval = nil }
+        } message: {
+            Text("سيُزال هذا المرفق من المهمة. لن يُحذف أي ملف من جهازك.")
+        }
         .alert("تأكيد حذف المرفق", isPresented: $showDeleteAttachmentConfirm) {
             Button("حذف", role: .destructive) {
                 if let att = attachmentPendingDelete { removeAttachment(att) }
@@ -607,6 +634,14 @@ struct TaskDetailView: View {
                         }
                     }
                 }
+                if newValue {
+                    store.handleTaskCompleted(taskID: task.id)
+                    // إن ظهرت شاشة الاشتراك الآن فلا نعرض إعلاناً بينياً فوقها
+                    let showingUpsell = subscriptionManager.registerTaskCompletion()
+                    interstitialAd.trackAction(adFree: showingUpsell || subscriptionManager.isPremium || subscriptionManager.isAdFreeFromReward)
+                } else {
+                    store.handleTaskUncompleted(task: task)
+                }
             }
         ))
     }
@@ -688,7 +723,8 @@ struct TaskDetailView: View {
     // MARK: - Attachments Section
 
     private var attachmentsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let _ = attachmentStates
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("المرفقات", systemImage: "paperclip").font(.headline)
                 Spacer()
@@ -705,12 +741,15 @@ struct TaskDetailView: View {
             } else {
                 ForEach(task.attachments) { att in
                     HStack {
-                        Image(systemName: iconForAttachment(att.kind)).foregroundStyle(.secondary)
+                        Image(systemName: iconForAttachment(att.kind)).foregroundStyle(themeManager.currentTheme.secondaryTextColor)
                         Text(att.fileName).lineLimit(2).multilineTextAlignment(.trailing)
+                        attachmentStatus(att)
                         Spacer()
                         Menu {
-                            Button { previewURLs = [att.fileURL]; showPreview = true } label: { Label("معاينة", systemImage: "eye") }
-                            ShareLink(item: att.fileURL) { Label("مشاركة", systemImage: "square.and.arrow.up") }
+                            Button { openAttachment(att) } label: { Label("معاينة", systemImage: "eye") }
+                            if store.isAttachmentAvailable(att) {
+                                ShareLink(item: store.resolvedURL(for: att)) { Label("مشاركة", systemImage: "square.and.arrow.up") }
+                            }
                             Button {
                                 renamingAttachment = att
                                 renameAttachmentText = att.fileName
@@ -723,7 +762,7 @@ struct TaskDetailView: View {
                         } label: { Image(systemName: "ellipsis.circle") }
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { previewURLs = [att.fileURL]; showPreview = true }
+                    .onTapGesture { openAttachment(att) }
                     .padding(8)
                     .background(Color.secondary.opacity(0.06))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -733,11 +772,98 @@ struct TaskDetailView: View {
         .padding(.horizontal)
     }
 
+    @ViewBuilder
+    private func attachmentStatus(_ att: TaskAttachment) -> some View {
+        let state = attachmentOpenFailures[att.id].map { AttachmentSyncState.failed($0) }
+            ?? (downloadingAttachments.contains(att.id) ? .downloading : store.attachmentSync.state(for: att))
+        if state != .available {
+            HStack(spacing: 4) {
+                switch state {
+                case .uploading:
+                    ProgressView().controlSize(.mini)
+                    Text("جارٍ الرفع")
+                case .downloading:
+                    ProgressView().controlSize(.mini)
+                    Text("جارٍ التنزيل")
+                case .unavailable:
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Label("الملف الأصلي غير متوفر على أي جهاز", systemImage: "icloud.slash")
+                            .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                            .accessibilityIdentifier("attachmentUnavailable-\(att.fileName)")
+                        Button("إزالة من المهمة") {
+                            attachmentPendingReferenceRemoval = att
+                            showRemoveReferenceConfirm = true
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(themeManager.currentTheme.accentColor)
+                        .accessibilityIdentifier("attachmentRemoveRef-\(att.fileName)")
+                    }
+                case .missing:
+                    Label("اضغط للتنزيل", systemImage: "icloud.and.arrow.down")
+                case .failed(let reason):
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Label(reason, systemImage: "exclamationmark.triangle")
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.9)
+                            .multilineTextAlignment(.trailing)
+                        Button("إعادة المحاولة") {
+                            attachmentOpenFailures[att.id] = nil
+                            Task { await store.attachmentSync.retry(att, at: store.resolvedURL(for: att)) }
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(themeManager.currentTheme.accentColor)
+                        .accessibilityIdentifier("attachmentRetry-\(att.fileName)")
+                    }
+                case .available:
+                    EmptyView()
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+            .tint(themeManager.currentTheme.accentColor)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("attachmentState-\(att.fileName)")
+        }
+    }
+
+    private func openAttachment(_ att: TaskAttachment) {
+        attachmentOpenFailures[att.id] = nil
+        if store.attachmentSync.state(for: att) == .unavailable {
+            guard downloadingAttachments.insert(att.id).inserted else { return }
+            Task { @MainActor in
+                defer { downloadingAttachments.remove(att.id) }
+                _ = await store.attachmentSync.ensureLocalFile(
+                    for: att, at: store.resolvedURL(for: att), userInitiated: true)
+                // An explicit unavailable-file retry never opens QuickLook.
+            }
+            return
+        }
+        if store.isAttachmentAvailable(att) {
+            previewPayload = PreviewPayload(id: att.id, urls: [store.resolvedURL(for: att)])
+            return
+        }
+        guard downloadingAttachments.insert(att.id).inserted else { return }
+        Task { @MainActor in
+            defer { downloadingAttachments.remove(att.id) }
+            guard await store.attachmentSync.ensureLocalFile(for: att, at: store.resolvedURL(for: att)) else {
+                if store.attachmentSync.state(for: att) != .unavailable {
+                    attachmentOpenFailures[att.id] = "تعذّر تنزيل المرفق؛ أعد المحاولة"
+                }
+                return
+            }
+            guard store.isAttachmentAvailable(att) else {
+                attachmentOpenFailures[att.id] = "ملف المرفق غير متاح؛ أعد المحاولة"
+                return
+            }
+            previewPayload = PreviewPayload(id: att.id, urls: [store.resolvedURL(for: att)])
+        }
+    }
+
     private func addAttachment(from sourceURL: URL) {
         let scoped = sourceURL.startAccessingSecurityScopedResource()
         defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
-        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let docs = store.attachmentsDirectory
         let ext = sourceURL.pathExtension
         let base = sourceURL.deletingPathExtension().lastPathComponent
         let uniqueName = base.isEmpty
@@ -755,6 +881,7 @@ struct TaskDetailView: View {
             updateTask { t in
                 t.attachments.append(TaskAttachment(fileName: destURL.lastPathComponent, fileURL: destURL, kind: kind))
             }
+            Task { await store.syncNowImmediately() }
         } catch {
             #if DEBUG
             NSLog("⚠️ فشل إضافة مرفق: \(error.localizedDescription)")
@@ -763,8 +890,7 @@ struct TaskDetailView: View {
     }
 
     private func addImageAttachment(data: Data, suggestedName: String) {
-        let fm = FileManager.default
-        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let docs = store.attachmentsDirectory
         let ext = (suggestedName as NSString).pathExtension.lowercased()
         let finalExt = ["jpg","jpeg","png","heic"].contains(ext) ? ext : "jpg"
         let base = (suggestedName as NSString).deletingPathExtension
@@ -773,8 +899,9 @@ struct TaskDetailView: View {
         do {
             try data.write(to: url, options: .atomic)
             updateTask { t in
-                t.attachments.append(TaskAttachment(fileName: uniqueName, fileURL: url, kind: .image))
+                t.attachments.append(TaskAttachment(fileName: url.lastPathComponent, fileURL: url, kind: .image))
             }
+            Task { await store.syncNowImmediately() }
         } catch {
             #if DEBUG
             NSLog("⚠️ فشل حفظ صورة: \(error.localizedDescription)")
@@ -876,7 +1003,8 @@ struct TaskDetailView: View {
         updateTask { t in
             t.attachments.removeAll { $0.id == att.id }
         }
-        if store.deleteAttachmentFilesOnRemove { store.removeAttachmentFile(at: att.fileURL) }
+        if store.deleteAttachmentFilesOnRemove { store.removeAttachmentFile(at: store.resolvedURL(for: att)) }
+        Task { await store.syncNowImmediately() }
     }
 
     private func kindForFileExtension(_ ext: String) -> AttachmentKind {
@@ -885,17 +1013,6 @@ struct TaskDetailView: View {
         if ["m4a","mp3","wav","aac"].contains(e) { return .audio }
         if ["pdf","doc","docx","ppt","pptx","xls","xlsx","txt","rtf"].contains(e) { return .document }
         return .other
-    }
-
-    private func renameAttachmentOnDisk(_ oldURL: URL, to newFileName: String) -> URL? {
-        let fm = FileManager.default
-        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
-        let newURL = docs.appendingPathComponent(newFileName)
-        do {
-            if fm.fileExists(atPath: newURL.path) { try fm.removeItem(at: newURL) }
-            try fm.moveItem(at: oldURL, to: newURL)
-            return newURL
-        } catch { return nil }
     }
 
     private func iconForAttachment(_ kind: AttachmentKind) -> String {

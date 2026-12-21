@@ -18,7 +18,10 @@ struct TaskRowContainer: View {
     var onToggleDaily: (Bool) -> Void
     var onMoveToPage: (UUID) -> Void
     @EnvironmentObject private var store: TasksStore
+    @EnvironmentObject private var interstitialAd: InterstitialAdManager
+    @EnvironmentObject private var subscriptionManager: SubscriptionManager
     @EnvironmentObject private var themeManager: ThemeManager
+    @Environment(\.editMode) private var editMode
 
     var body: some View {
         HStack(spacing: 0) {
@@ -32,6 +35,8 @@ struct TaskRowContainer: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .accessibilityIdentifier("taskDoneToggle-\(task.title)")
+            .accessibilityLabel(task.isDone ? "إلغاء إنجاز \(task.title)" : "إنجاز \(task.title)")
             .buttonStyle(.borderless)
             .padding(.leading, 4)
 
@@ -45,6 +50,7 @@ struct TaskRowContainer: View {
                 .opacity(0)
 
                 TaskCardRow(task: $task, pageName: pageName)
+                    .accessibilityIdentifier("taskRow-\(task.title)")
             }
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 12))
@@ -52,41 +58,49 @@ struct TaskRowContainer: View {
         .swipeActions(edge: .trailing) {
             if !isDailyPage {
                 Button(role: .destructive) { onDelete() } label: { Label("حذف", systemImage: "trash") }
+                    .accessibilityIdentifier("taskDelete-\(task.title)")
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             if !task.isInDaily {
                 Button { onToggleDaily(true) } label: { Label("إلى اليومي", systemImage: "sun.max") }.tint(.yellow)
+                    .accessibilityIdentifier("taskToDaily-\(task.title)")
             } else {
                 Button { onToggleDaily(false) } label: { Label("إزالة من اليومي", systemImage: "sun.min") }.tint(.orange)
+                    .accessibilityIdentifier("taskFromDaily-\(task.title)")
             }
         }
+        // في وضع التحرير تُفرَّغ قائمة السياق: الضغط المطوّل على مقبض الترتيب كان يفتحها بدل السحب (iOS 27)،
+        // ورفع الإصبع فوقها قد يغيّر المهمة دون قصد. القائمة الفارغة لا تظهر، وهوية الصف لا تتغيّر.
         .contextMenu {
-            ForEach(TaskPriority.allCases) { p in
-                Button { task.priority = p } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "circle.fill").foregroundStyle(p.color)
-                        Text(p.title).foregroundStyle(p.color)
-                        Spacer()
-                        if p == task.priority { Image(systemName: "checkmark").foregroundStyle(p.color) }
+            if editMode?.wrappedValue.isEditing != true {
+                ForEach(TaskPriority.allCases) { p in
+                    Button { task.priority = p } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "circle.fill").foregroundStyle(p.color)
+                            Text(p.title).foregroundStyle(p.color)
+                            Spacer()
+                            if p == task.priority { Image(systemName: "checkmark").foregroundStyle(p.color) }
+                        }
                     }
                 }
-            }
-            Button(task.isInDaily ? "إزالة من اليومي" : "إضافة إلى اليومي") { onToggleDaily(!task.isInDaily) }
-            Menu("نقل إلى صفحة") {
-                ForEach(store.pages) { page in
-                    if !page.isDaily,
-                       let currentPageID = store.pages.first(where: { $0.tasks.contains(where: { $0.id == task.id }) })?.id,
-                       page.id != currentPageID {
-                        Button(page.name) { onMoveToPage(page.id) }
+                Button(task.isInDaily ? "إزالة من اليومي" : "إضافة إلى اليومي") { onToggleDaily(!task.isInDaily) }
+                Menu("نقل إلى صفحة") {
+                    ForEach(store.pages) { page in
+                        if !page.isDaily,
+                           let currentPageID = store.pages.first(where: { $0.tasks.contains(where: { $0.id == task.id }) })?.id,
+                           page.id != currentPageID {
+                            Button(page.name) { onMoveToPage(page.id) }
+                        }
                     }
                 }
+                Button(task.isDone ? "وضع غير منجز" : "وضع منجز") { toggleDone() }
             }
-            Button(task.isDone ? "وضع غير منجز" : "وضع منجز") { toggleDone() }
         }
     }
 
     private func toggleDone() {
+        let becameDone = !task.isDone
         // إطلاق objectWillChange قبل التعديل يضمن أن SwiftUI يُعيد رسم الصف فوراً
         store.objectWillChange.send()
         withAnimation(.easeInOut(duration: 0.2)) {
@@ -98,6 +112,14 @@ struct TaskRowContainer: View {
                     task.steps[i].completedAt = task.steps[i].completedAt ?? Date()
                 }
             }
+        }
+        if becameDone {
+            store.handleTaskCompleted(taskID: task.id)
+            // إن ظهرت شاشة الاشتراك الآن فلا نعرض إعلاناً بينياً فوقها
+            let showingUpsell = subscriptionManager.registerTaskCompletion()
+            interstitialAd.trackAction(adFree: showingUpsell || subscriptionManager.isPremium || subscriptionManager.isAdFreeFromReward)
+        } else {
+            store.handleTaskUncompleted(task: task)
         }
     }
 }

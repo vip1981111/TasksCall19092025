@@ -16,6 +16,7 @@ struct SettingsView: View {
     @EnvironmentObject var rewardedAd: RewardedAdManager
     @State private var showPaywall: Bool = false
     @State private var showSyncAlert: Bool = false
+    @State private var isAttachmentSyncRunning = false
     @State private var syncAlertMessage: String = ""
 
     private struct ShareItem: Identifiable { let id = UUID(); let url: URL }
@@ -28,16 +29,16 @@ struct SettingsView: View {
     @State private var exportErrorMessage: String = ""
     @State private var showDocumentsBrowser: Bool = false
 
-    @State private var previewURLsFromDocs: [URL] = []
-    @State private var showPreviewFromDocs: Bool = false
+    private struct PreviewPayload: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+    @State private var previewPayload: PreviewPayload? = nil
 
     @State private var showCleanupConfirm: Bool = false
     @State private var showCleanupResult: Bool = false
     @State private var cleanupResultMessage: String = ""
     @State private var unusedAttachmentsCount: Int = 0
-    @State private var showTrialAdAlert: Bool = false
-    @State private var trialAdMessage: String = ""
-    @State private var waitingForAdToShow: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -59,22 +60,13 @@ struct SettingsView: View {
             .onAppear {
                 updateUnusedAttachmentsCount()
                 themeManager.validateTheme(isPremium: subscriptionManager.isPremium)
-                // تحميل إعلان المكافأة مسبقاً لزر التجربة
-                if !rewardedAd.isAdReady {
-                    rewardedAd.loadAd()
-                }
-            }
-            .alert("التجربة المجانية", isPresented: $showTrialAdAlert) {
-                Button("حسنًا", role: .cancel) { }
-            } message: {
-                Text(trialAdMessage)
             }
             .sheet(item: $shareItem) { item in
                 ShareLink(item: item.url) { Label("مشاركة الملف", systemImage: "square.and.arrow.up") }
                     .presentationDetents([.medium, .large])
             }
-            .sheet(isPresented: $showPreviewFromDocs) {
-                previewSheet
+            .sheet(item: $previewPayload) { payload in
+                previewSheet(payload)
             }
         }
     }
@@ -135,7 +127,7 @@ struct SettingsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(totalAttachmentsCount)")
+                Text(verbatim: "\(totalAttachmentsCount)")
                     .font(.subheadline)
                     .fontWeight(.semibold)
             }
@@ -247,7 +239,39 @@ struct SettingsView: View {
 
     // MARK: - Cloud Sync Section
 
+    #if DEBUG
+    private var forceSyncStatusForUITests: Bool {
+        ProcessInfo.processInfo.arguments.contains("-UITestShowSyncStatus")
+    }
+    #endif
+
+    @ViewBuilder
     private var cloudSyncSection: some View {
+        #if DEBUG
+        // Short-circuit before accessing the lazy CloudKit manager: no account query.
+        if forceSyncStatusForUITests {
+            Section {
+                NavigationLink {
+                    UnsyncedAttachmentsView(store: store, manager: store.attachmentSync)
+                } label: {
+                    AttachmentSyncStatusRow(manager: store.attachmentSync)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("attachmentSyncDetailsLink")
+                .task {
+                    await store.attachmentSync.refreshSummary(for: store.allAttachmentsWithURLs())
+                }
+            }
+        } else {
+            productionCloudSyncSection
+        }
+        #else
+        productionCloudSyncSection
+        #endif
+    }
+
+    private var productionCloudSyncSection: some View {
         Section {
             if store.cloudKit.iCloudAvailable {
                 // حالة iCloud
@@ -293,9 +317,30 @@ struct SettingsView: View {
                         .padding(.vertical, 4)
                 }
 
+                NavigationLink {
+                    UnsyncedAttachmentsView(store: store, manager: store.attachmentSync)
+                } label: {
+                    AttachmentSyncStatusRow(manager: store.attachmentSync)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                    .accessibilityIdentifier("attachmentSyncDetailsLink")
+                    .task {
+                        await store.attachmentSync.refreshSummary(for: store.allAttachmentsWithURLs())
+                    }
+                    .onReceive(store.$pages) { pages in
+                        let attachments = pages.flatMap { $0.tasks }.flatMap { $0.attachments }
+                        store.attachmentSync.updatePendingAttachments(
+                            attachments.map { ($0, store.resolvedURL(for: $0)) }
+                        )
+                    }
+
                 Button {
+                    isAttachmentSyncRunning = true
                     Task {
-                        await store.syncNow()
+                        defer { isAttachmentSyncRunning = false }
+                        await store.syncNowImmediately()
+                        await store.attachmentSync.refreshSummary(for: store.allAttachmentsWithURLs())
                         if let error = store.cloudKit.syncError {
                             syncAlertMessage = "فشلت المزامنة: \(error)"
                         } else {
@@ -304,8 +349,16 @@ struct SettingsView: View {
                         showSyncAlert = true
                     }
                 } label: {
-                    Label("مزامنة الآن", systemImage: "arrow.triangle.2.circlepath")
+                    HStack {
+                        Label("مزامنة الآن", systemImage: "arrow.triangle.2.circlepath")
+                        if isAttachmentSyncRunning {
+                            ProgressView().tint(themeManager.currentTheme.accentColor)
+                        }
+                    }
+                    .foregroundStyle(themeManager.currentTheme.accentColor)
                 }
+                .disabled(isAttachmentSyncRunning || !store.cloudKit.syncEnabled)
+                .accessibilityIdentifier("attachmentSyncNowButton")
 
                 Button {
                     Task {
@@ -363,13 +416,13 @@ struct SettingsView: View {
         } header: {
             Text("صيانة المرفقات")
         } footer: {
-            Text("الملفات غير المستخدمة: \(unusedAttachmentsCount)")
+            Text(verbatim: "الملفات غير المستخدمة: \(unusedAttachmentsCount)")
         }
         .alert("تأكيد التنظيف", isPresented: $showCleanupConfirm) {
             Button("حذف", role: .destructive) { performCleanup() }
             Button("إلغاء", role: .cancel) { }
         } message: {
-            Text("سيتم حذف \(unusedAttachmentsCount) ملف غير مرتبط بأي مهمة بشكل نهائي. هل أنت متأكد؟")
+            Text(verbatim: "سيتم حذف \(unusedAttachmentsCount) ملف غير مرتبط بأي مهمة بشكل نهائي. هل أنت متأكد؟")
         }
         .alert("نتيجة التنظيف", isPresented: $showCleanupResult) {
             Button("حسنًا", role: .cancel) { }
@@ -389,7 +442,7 @@ struct SettingsView: View {
             }
             Spacer()
             if unusedAttachmentsCount > 0 {
-                Text("\(unusedAttachmentsCount)")
+                Text(verbatim: "\(unusedAttachmentsCount)")
                     .font(.caption).fontWeight(.bold)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8).padding(.vertical, 4)
@@ -470,69 +523,10 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
                 }
 
-                // زر تجربة PRO 7 أيام بمشاهدة إعلان
-                #if !targetEnvironment(macCatalyst)
-                if TrialService.shared.canClaimTrial {
-                    Button {
-                        if rewardedAd.isAdReady {
-                            waitingForAdToShow = false
-                            rewardedAd.showAd {
-                                subscriptionManager.activateSevenDayTrial()
-                            }
-                        } else {
-                            // حمّل الإعلان وانتظر — سيُعرض تلقائياً عند الجاهزية
-                            waitingForAdToShow = true
-                            rewardedAd.loadAd()
-                            // مهلة 10 ثوانٍ — لو ما تحمّل أخبر المستخدم
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                                if waitingForAdToShow {
-                                    waitingForAdToShow = false
-                                    trialAdMessage = "تعذر تحميل الإعلان. تأكد من اتصالك بالإنترنت وحاول مرة أخرى."
-                                    showTrialAdAlert = true
-                                    // أعد المحاولة
-                                    rewardedAd.loadAd()
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "gift.fill")
-                                .font(.title2)
-                                .foregroundStyle(.green)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("جرّب PRO مجاناً لمدة 7 أيام")
-                                    .font(.subheadline).fontWeight(.medium)
-                                    .foregroundStyle(.primary)
-                                Text(waitingForAdToShow ? "جارٍ تحميل الإعلان..." : "شاهد إعلان قصير واستمتع بكل المميزات لأسبوع كامل")
-                                    .font(.caption).foregroundStyle(waitingForAdToShow ? .orange : .secondary)
-                            }
-                            Spacer()
-                            if waitingForAdToShow {
-                                ProgressView()
-                                    .scaleEffect(0.8)
-                            } else if rewardedAd.isAdReady {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(.green)
-                            } else {
-                                Image(systemName: "play.circle")
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .disabled(waitingForAdToShow)
-                    .onChange(of: rewardedAd.isAdReady) { _, isReady in
-                        if isReady && waitingForAdToShow {
-                            waitingForAdToShow = false
-                            rewardedAd.showAd {
-                                subscriptionManager.activateSevenDayTrial()
-                            }
-                        }
-                    }
-                } else if TrialService.shared.trialClaimed {
-                    // التجربة انتهت
+                // أُلغيت التجربة مقابل مشاهدة إعلان: التجربة المجانية صارت عرضاً من المتجر
+                // على الاشتراك السنوي (Introductory Offer) تظهر داخل شاشة الاشتراك.
+                // من استخدم التجربة القديمة يرى أنها انتهت.
+                if TrialService.shared.trialClaimed {
                     HStack(spacing: 10) {
                         Image(systemName: "clock.badge.xmark")
                             .font(.title3)
@@ -548,7 +542,6 @@ struct SettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
-                #endif
             }
         }
     }
@@ -592,20 +585,18 @@ struct SettingsView: View {
 
     // MARK: - Preview Sheet
 
-    private var previewSheet: some View {
+    private func previewSheet(_ payload: PreviewPayload) -> some View {
         NavigationStack {
-            QLPreview(urls: previewURLsFromDocs)
+            QLPreview(urls: [payload.url])
                 .ignoresSafeArea()
                 .navigationTitle("معاينة")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    if let url = previewURLsFromDocs.first {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-                        }
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("إغلاق") { showPreviewFromDocs = false }
-                        }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ShareLink(item: payload.url) { Image(systemName: "square.and.arrow.up") }
+                    }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("إغلاق") { previewPayload = nil }
                     }
                 }
         }
@@ -636,8 +627,7 @@ struct SettingsView: View {
     private func handleDocumentsBrowserPick(_ pickedURL: URL) {
         let ext = pickedURL.pathExtension.lowercased()
         if ["png","jpg","jpeg","heic"].contains(ext) {
-            previewURLsFromDocs = [pickedURL]
-            showPreviewFromDocs = true
+            previewPayload = PreviewPayload(url: pickedURL)
         } else {
             shareItem = ShareItem(url: pickedURL)
         }
@@ -664,5 +654,98 @@ struct SettingsView: View {
 
     private func updateUnusedAttachmentsCount() {
         unusedAttachmentsCount = store.countUnusedAttachments()
+    }
+}
+
+/// مراقبة المدير مباشرةً لتحديث العدّادات أثناء عمليات النقل.
+private struct AttachmentSyncStatusRow: View {
+    @ObservedObject var manager: AttachmentSyncManager
+    @EnvironmentObject private var themeManager: ThemeManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("حالة مزامنة المرفقات")
+                .foregroundStyle(themeManager.currentTheme.primaryTextColor)
+            Text(verbatim: "متزامن: \(manager.summary.synced)")
+                .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+            Text(verbatim: "بانتظار الرفع: \(manager.summary.pendingUpload)")
+                .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+            Text(verbatim: "بانتظار التنزيل: \(manager.summary.pendingDownload)")
+                .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+            Text(verbatim: "غير متوفر: \(manager.summary.unavailable)")
+                .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+            if let error = manager.lastError {
+                Label("آخر خطأ: \(error.message) — \(error.at.formatted(.dateTime.locale(Locale(identifier: "ar")).day().month().year().hour().minute()))", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(themeManager.currentTheme.highlightColor)
+            }
+        }
+        .font(.subheadline)
+        .accessibilityIdentifier("attachmentSyncStatus")
+    }
+}
+
+
+private struct UnsyncedAttachmentsView: View {
+    @ObservedObject var store: TasksStore
+    @ObservedObject var manager: AttachmentSyncManager
+    @EnvironmentObject private var themeManager: ThemeManager
+
+    private struct Row: Identifiable {
+        let id: String
+        let attachment: TaskAttachment
+        let taskTitle: String
+        let reason: String
+    }
+
+    private var rows: [Row] {
+        store.pages.flatMap { page in
+            page.tasks.flatMap { task in
+                task.attachments.compactMap { attachment -> Row? in
+                    // .available from state(for:) means locally readable, not necessarily synced.
+                    let state = manager.states[attachment.id] ?? manager.state(for: attachment)
+                    let reason: String
+                    switch state {
+                    case .available: return nil
+                    case .uploading: reason = "بانتظار الرفع إلى iCloud"
+                    case .downloading: reason = "بانتظار التنزيل من iCloud"
+                    case .missing:
+                        reason = manager.isUsableFile(at: store.resolvedURL(for: attachment))
+                            ? "بانتظار الرفع إلى iCloud" : "بانتظار التنزيل من iCloud"
+                    case .unavailable: reason = "الملف الأصلي غير متوفر على أي جهاز"
+                    case .failed(let message): reason = message
+                    }
+                    return Row(id: "\(page.id)-\(task.id)-\(attachment.id)",
+                               attachment: attachment, taskTitle: task.title, reason: reason)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            if rows.isEmpty {
+                ContentUnavailableView("كل المرفقات متزامنة", systemImage: "checkmark.icloud")
+                    .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                    .listRowBackground(themeManager.currentTheme.backgroundColor)
+            } else {
+                ForEach(rows) { row in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.attachment.fileName)
+                            .foregroundStyle(themeManager.currentTheme.primaryTextColor)
+                        Text(row.taskTitle)
+                            .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                        Text(row.reason)
+                            .font(.caption)
+                            .foregroundStyle(themeManager.currentTheme.secondaryTextColor)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("unsyncedRow-\(row.attachment.fileName)")
+                    .listRowBackground(themeManager.currentTheme.backgroundColor)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(themeManager.currentTheme.backgroundColor)
+        .navigationTitle("المرفقات غير المتزامنة")
     }
 }

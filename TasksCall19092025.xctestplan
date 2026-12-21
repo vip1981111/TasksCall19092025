@@ -1,0 +1,38 @@
+{
+  "configurations": [
+    {
+      "id": "8E42B22C-FA5B-4221-9BCB-9D54DC0133D9",
+      "name": "Default",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {
+    "defaultTestExecutionTimeAllowance": 1200,
+    "maximumTestExecutionTimeAllowance": 1200,
+    "targetForVariableExpansion": {
+      "containerPath": "container:TasksCall19092025.xcodeproj",
+      "identifier": "A825070F2E7DBB5800F6ADE8",
+      "name": "TasksCall19092025"
+    },
+    "testTimeoutsEnabled": true
+  },
+  "testTargets": [
+    {
+      "parallelizable": false,
+      "target": {
+        "containerPath": "container:TasksCall19092025.xcodeproj",
+        "identifier": "AA00000000000000000001A1",
+        "name": "TasksCall19092025Tests"
+      }
+    },
+    {
+      "parallelizable": false,
+      "target": {
+        "containerPath": "container:TasksCall19092025.xcodeproj",
+        "identifier": "BB00000000000000000001A1",
+        "name": "TasksCall19092025UITests"
+      }
+    }
+  ],
+  "version": 1
+}

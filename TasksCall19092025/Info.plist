@@ -2,10 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- التطبيق يستخدم تشفير النظام القياسي فقط (HTTPS وCloudKit) — لا تشفير خاص يستوجب إفصاحاً -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>GADApplicationIdentifier</key>
-	<string>ca-app-pub-2246849300811913~1574943995</string>
+	<string>ca-app-pub-2246849300811913~4383846254</string>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>

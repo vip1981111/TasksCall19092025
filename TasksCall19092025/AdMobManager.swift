@@ -8,20 +8,44 @@
 import SwiftUI
 import Combine
 
+// MARK: - مهلة الإعلان البيني بعد شاشة الاشتراك
+/// بعد إغلاق شاشة الاشتراك لا يُعرض أي إعلان بيني لمدة `duration` على الأقل،
+/// حتى لا يُعاقَب المستخدم بإعلان لأنه أغلق عرض الاشتراك.
+/// الوقت يُحفظ في UserDefaults: PaywallView تكتبه، ومدير الإعلان البيني يقرؤه.
+enum PaywallAdCooldown {
+    /// دقيقتان
+    static let duration: TimeInterval = 120
+    static let lastClosedKey = "paywall.lastClosedAt"
+
+    /// تُستدعى عند ظهور شاشة الاشتراك وعند إغلاقها.
+    static func markClosed(at date: Date = Date(), defaults: UserDefaults = .standard) {
+        defaults.set(date.timeIntervalSince1970, forKey: lastClosedKey)
+    }
+
+    /// صحيح ما دامت المهلة سارية. وقت إغلاق في المستقبل (تغيّر ساعة الجهاز) لا يُعدّ مهلة.
+    static func isActive(at now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        let stored = defaults.double(forKey: lastClosedKey)
+        guard stored > 0 else { return false }
+        let elapsed = now.timeIntervalSince1970 - stored
+        return elapsed >= 0 && elapsed < duration
+    }
+}
+
 #if !targetEnvironment(macCatalyst)
 import GoogleMobileAds
 
 // MARK: - Ad Unit IDs
 struct AdConfig {
-    // ⚠️ هذه معرفات اختبارية — غيّرها بمعرفاتك الحقيقية قبل النشر
+    // DEBUG: معرّفات Google الاختبارية الرسمية — لا تُغيَّر
     #if DEBUG
     static let bannerAdUnitID = "ca-app-pub-3940256099942544/2435281174" // Test Banner
     static let interstitialAdUnitID = "ca-app-pub-3940256099942544/4411468910" // Test Interstitial
     static let rewardedAdUnitID = "ca-app-pub-3940256099942544/1712485313" // Test Rewarded
+    // RELEASE: معرّفات تطبيق AdMob المربوط بـ App Store
     #else
-    static let bannerAdUnitID = "ca-app-pub-2246849300811913/2034108997"
-    static let interstitialAdUnitID = "ca-app-pub-2246849300811913/3798509006"
-    static let rewardedAdUnitID = "ca-app-pub-2246849300811913/8067571202"
+    static let bannerAdUnitID = "ca-app-pub-2246849300811913/9589652420"
+    static let interstitialAdUnitID = "ca-app-pub-2246849300811913/6963489089"
+    static let rewardedAdUnitID = "ca-app-pub-2246849300811913/9398080732"
     #endif
 }
 
@@ -77,10 +101,15 @@ struct AdaptiveBannerAdView: UIViewRepresentable {
 final class InterstitialAdManager: NSObject, ObservableObject, GADFullScreenContentDelegate {
     @Published var isAdReady: Bool = false
     private var interstitialAd: GADInterstitialAd?
-    private var adShownCount: Int = 0
 
-    // عرض الإعلان كل 3 أفعال (مثلاً كل 3 مهام مكتملة)
-    var showEveryNActions: Int = 3
+    // عرض الإعلان كل 5 مهام مكتملة مع مراعاة الفواصل الزمنية
+    let showEveryNActions: Int = 5
+    private let minimumIntervalBetweenAds: TimeInterval = 180   // 3 دقائق
+    private let gracePeriodAfterLaunch: TimeInterval = 60        // أول دقيقة بعد الفتح
+    private let launchDate = Date()
+    private var lastAdShownAt: Date?
+    /// مكشوفة للقراءة لأغراض الاختبار فقط
+    private(set) var completedActions: Int = 0
 
     override init() {
         super.init()
@@ -103,13 +132,29 @@ final class InterstitialAdManager: NSObject, ObservableObject, GADFullScreenCont
         }
     }
 
-    /// يُستدعى عند إكمال مهمة — يعرض الإعلان كل N أفعال
-    func trackAction() {
-        adShownCount += 1
-        if adShownCount >= showEveryNActions {
-            showAd()
-            adShownCount = 0
+    /// يُستدعى عند تحويل مهمة إلى «منجزة» فقط.
+    /// adFree: صحيح إذا كان المستخدم مشتركاً أو مفعّلاً مكافأة إخفاء الإعلانات.
+    func trackAction(adFree: Bool, now: Date = Date(), defaults: UserDefaults = .standard) {
+        guard !adFree else { return }
+        completedActions += 1
+        guard isEligibleToPresent(at: now, defaults: defaults) else { return }
+        guard interstitialAd != nil else {
+            loadAd()          // غير جاهز: حمّل للمرة القادمة ولا تؤخّر المستخدم
+            return
         }
+        completedActions = 0
+        lastAdShownAt = now
+        showAd()
+    }
+
+    /// كل شروط التوقيت لعرض الإعلان البيني في مكان واحد (عدا جاهزية الإعلان نفسه):
+    /// عتبة المهام، فترة السماح بعد الفتح، الفاصل بين إعلانين، ومهلة ما بعد شاشة الاشتراك.
+    func isEligibleToPresent(at now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        guard completedActions >= showEveryNActions else { return false }
+        guard now.timeIntervalSince(launchDate) >= gracePeriodAfterLaunch else { return false }
+        if let last = lastAdShownAt, now.timeIntervalSince(last) < minimumIntervalBetweenAds { return false }
+        if PaywallAdCooldown.isActive(at: now, defaults: defaults) { return false }
+        return true
     }
 
     func showAd() {
@@ -254,9 +299,10 @@ struct AdaptiveBannerAdView: View {
 @MainActor
 final class InterstitialAdManager: ObservableObject {
     @Published var isAdReady: Bool = false
-    var showEveryNActions: Int = 3
+    private(set) var completedActions: Int = 0
+    let showEveryNActions: Int = 5
     func loadAd() {}
-    func trackAction() {}
+    func trackAction(adFree: Bool) {}
     func showAd() {}
 }
 

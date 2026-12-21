@@ -71,6 +71,7 @@ struct TasksCall19092025App: App {
                 .forceRTL()
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
+                        Task { await subscriptionManager.refreshEntitlements() }
                         // إزالة المهام اليومية المنتهية (24 ساعة) تلقائياً
                         store.checkAndRemoveExpiredDailyTasks()
                         // Auto-sync عند فتح التطبيق
@@ -119,7 +120,8 @@ struct TasksCall19092025App: App {
         GADMobileAds.sharedInstance().start { _ in
             Task { @MainActor in
                 self.interstitialAd.loadAd()
-                self.rewardedAd.loadAd()
+                // إعلان المكافأة لم يعد يُعرض (أُلغي إخفاء الإعلانات ساعتين والتجربة مقابل إعلان)،
+                // فلا نحمّله حتى لا تُهدر طلبات إعلانية بلا عرض.
             }
         }
     }
